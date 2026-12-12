@@ -111,6 +111,12 @@ build and preview. Administrators can promote and manage sharing. Only the
 owner can delete the artifact or change its origin. Browser users can inspect
 the compiled code they receive.
 
+Public apps show a dismissible sign-in reminder. Sign-in and access review
+return to the current app route. On the consent page, check each action,
+destination and purpose. Use **Connect** for any required MCP account you
+haven’t authorized. After each server returns, review the remaining requests
+and choose **Allow** or **Deny**. Connecting a server does not approve the app.
+
 `GET /access` lists launchable artifacts. Administrators can read
 `/access/{artifact|store|connection}/{id}` and PUT `{acl,revision}` with the
 current access revision. `acl.members` maps user IDs to roles;
@@ -139,8 +145,18 @@ only submission and snapshot creation. The inboxes stay private.
 
 MCP clients discover the authorization server from the `/mcp` challenge.
 Use DCR or an external HTTPS CIMD URL, the exact `/mcp` resource, S256 PKCE
-and an approved redirect URI. Scopes are `artifacts:read`, `artifacts:write`,
-`stores:read`, `stores:write`, `connections:read` and `connections:write`.
+and an approved redirect URI. Native clients (`application_type: native`)
+can register a portless HTTP loopback IP callback and choose a port at
+authorization. The IP, path and query must match. Token exchange requires
+the full callback including the chosen port. Other callbacks match exactly.
+Scopes are `artifacts:read`, `artifacts:write`, `stores:read`, `stores:write`,
+`connections:read`, `connections:write` and `access:manage`.
+With `access:manage`, administrators use `get_access` and `update_access`
+for the same artifact, store and connection policies as Sharing. Pass the
+access revision as `expectedRevision` and the complete edited `acl`.
+With `artifacts:read`, use `list_launchable_artifacts`, `list_importable_artifacts`,
+`notification_status` and `notification_impact` for the UI lists and warnings.
+These tools run only through authenticated MCP. Consent remains a browser action.
 The agent acts as the approving user within those scopes. Rotate refresh
 tokens on every use. Review or revoke grants at `/oauth/grants`.
 

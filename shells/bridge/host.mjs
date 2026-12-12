@@ -1,6 +1,16 @@
 import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
 
 const frame = document.querySelector('iframe')
+const guest = document.querySelector('#guest')
+if (guest) guest.querySelector('button').onclick = () => guest.classList.add('compact')
+const account = document.querySelector('a[href="/_pwa/sign-in"],a[href="/_pwa/review"]')
+function syncAccount() {
+  if (!account) return
+  account.search = new URLSearchParams({ next: location.pathname + location.search + location.hash }).toString()
+}
+syncAccount()
+window.addEventListener('popstate', syncAccount)
+window.addEventListener('hashchange', syncAccount)
 const defaultTitle = document.title
 window.addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null' ||
@@ -33,13 +43,24 @@ async function subscribe(rule) {
     title.textContent = 'Allow background notifications?'
     const description = document.createElement('p')
     description.textContent = `${location.origin} wants to create or replace a rule for ${actor}. It can display messages even when this app is closed.`
-    const details = document.createElement('pre')
-    details.style.whiteSpace = 'pre-wrap'
+    const details = document.createElement('div')
     const destination = target
       ? { connection, endpoint: target[0], authentication: target[1], scopes: target[2] }
       : { connection: 'Artifacts stores' }
-    details.textContent = JSON.stringify({ purpose, destination, rule: definition }, null, 2)
-      .replace(/[\u202a-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt().toString(16)}`)
+    function describe(parent, fields) {
+      for (const [key, value] of Object.entries(fields)) {
+        const row = document.createElement('div')
+        row.style.cssText = 'margin:8px 0;padding:10px 12px;border-left:3px solid #188979;background:#eff7f6;color:#163332'
+        const name = document.createElement('strong')
+        name.textContent = key.replace(/([a-z])([A-Z])/g, '$1 $2')
+        name.style.cssText = 'display:block;text-transform:capitalize'
+        row.append(name)
+        if (value && typeof value === 'object' && Object.keys(value).length) describe(row, value)
+        else row.append(String(value ?? 'None').replace(/[\u202a-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt().toString(16)}`) || 'None')
+        parent.append(row)
+      }
+    }
+    describe(details, { purpose, destination, rule: definition })
     const cancel = document.createElement('button')
     cancel.textContent = 'Cancel'
     cancel.autofocus = true
@@ -186,6 +207,7 @@ try {
           if (location.href === next.href) return
           if (data.replace) history.replaceState(null, '', next)
           else history.pushState(null, '', next)
+          syncAccount()
         } catch { sync() }
       } else void handle(port1, data)
     }

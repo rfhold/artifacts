@@ -187,7 +187,7 @@ pub fn routes(db: PgPool) -> Router {
         .with_state(db)
 }
 type Api = Result<Json<Value>, StatusCode>;
-async fn imports(State(db): State<PgPool>) -> Api {
+pub(crate) async fn imports(State(db): State<PgPool>) -> Api {
     let rows=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'promoted',body->'promoted',
         'versions',(SELECT jsonb_agg(jsonb_build_object('title',v->'title','requirements',v->'requirements','shellId',v->'shellId') ORDER BY n)
         FROM jsonb_array_elements(body->'versions') WITH ORDINALITY AS versions(v,n)))
@@ -196,19 +196,19 @@ async fn imports(State(db): State<PgPool>) -> Api {
         .bind(OWNER).bind(actor()).fetch_all(&db).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({"artifacts":rows})))
 }
-async fn shared(State(db): State<PgPool>) -> Api {
+pub(crate) async fn shared(State(db): State<PgPool>) -> Api {
     let rows=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',d.id,'title',d.body->'versions'->(b.version-1)->>'title','origin',o.origin)
       FROM documents d JOIN origins o ON o.id=d.origin_id JOIN promotions p ON p.artifact_id=d.id JOIN builds b ON b.id=p.active
       WHERE d.kind='artifact' AND can_access(d.principal,d.acl,$1,'view')")
       .bind(actor()).fetch_all(&db).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(json!({"artifacts":rows})))
 }
-async fn read(State(db): State<PgPool>, Path((kind, id)): Path<(String, Uuid)>) -> Api {
+pub(crate) async fn read(State(db): State<PgPool>, Path((kind, id)): Path<(String, Uuid)>) -> Api {
     sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('principal',principal,'acl',acl,'revision',acl_revision) FROM documents
         WHERE owner_id=$1 AND kind=$2 AND id=$3 AND can_access(principal,acl,$4,'admin')")
         .bind(OWNER).bind(kind).bind(id).bind(actor()).fetch_optional(&db).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.map(Json).ok_or(StatusCode::FORBIDDEN)
 }
-async fn save(
+pub(crate) async fn save(
     State(db): State<PgPool>,
     Path((kind, id)): Path<(String, Uuid)>,
     Json(body): Json<Value>,

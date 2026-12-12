@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod management;
 mod scope;
 
 #[derive(PartialEq)]
@@ -120,7 +121,7 @@ impl Artifacts {
         agent.authorize(method, &params)?;
         let mut value = as_actor(
             agent.actor.clone(),
-            catalog::call(&self.storage, method, params),
+            management::call(&self.storage, method, params),
         )
         .await
         .map_err(error)?;
@@ -142,7 +143,7 @@ impl ServerHandler for Artifacts {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        let descriptor = catalog::tools().iter().find(|t| t["name"] == name)?;
+        let descriptor = management::tools().iter().find(|t| t["name"] == name)?;
         serde_json::from_value(descriptor.clone()).ok()
     }
 
@@ -322,9 +323,9 @@ mod tests {
             actor: "alice".into(),
             scopes: vec!["stores:read".into(), "artifacts:write".into()],
         };
-        let mut tools = json!({"tools":catalog::tools()});
+        let mut tools = json!({"tools":management::tools()});
         agent.filter("tools/list", &mut tools);
-        for tool in catalog::tools() {
+        for tool in management::tools() {
             let name = tool["name"].as_str().unwrap();
             assert!(scope::tool(name).is_some(), "{name} has no scope");
             assert_eq!(

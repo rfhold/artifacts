@@ -14,6 +14,7 @@ use super::{Error, Result, scopes, secret};
 pub(super) struct Metadata {
     client_id: Option<String>,
     client_name: Option<String>,
+    application_type: Option<String>,
     redirect_uris: Vec<String>,
     token_endpoint_auth_method: Option<String>,
     grant_types: Option<Vec<String>>,
@@ -60,6 +61,43 @@ fn callback(raw: &str) -> Result<()> {
 }
 
 impl Metadata {
+    fn accepts_redirect(&self, requested: &str) -> bool {
+        if self.redirect_uris.iter().any(|uri| uri == requested) {
+            return true;
+        }
+        // RFC 8252 §7.3: a native app binds a loopback IP on an ephemeral port.
+        if self.application_type.as_deref() != Some("native") {
+            return false;
+        }
+        let Ok(url) = parse(requested) else {
+            return false;
+        };
+        let local = match url.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        if url.scheme() != "http" || !local {
+            return false;
+        }
+        let origin = &url[..url::Position::AfterHost];
+        let Some(rest) = requested
+            .strip_prefix(origin)
+            .and_then(|s| s.strip_prefix(':'))
+        else {
+            return false;
+        };
+        let (port, suffix) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+        if !port
+            .parse::<u16>()
+            .is_ok_and(|p| p != 0 && p.to_string() == port)
+        {
+            return false;
+        }
+        let registered = format!("{origin}{suffix}");
+        self.redirect_uris.contains(&registered)
+    }
+
     fn validate(&self, expected: Option<&str>) -> Result<()> {
         if self.client_id.as_deref() != expected
             || self.client_name.as_ref().is_some_and(|s| {
@@ -225,7 +263,7 @@ pub(super) async fn resolve(db: &PgPool, id: &str, redirect: &str) -> Result<Met
             .await
             .map_err(|_| INVALID)??
     };
-    if !metadata.redirect_uris.iter().any(|u| u == redirect) {
+    if !metadata.accepts_redirect(redirect) {
         return Err(Error("invalid_redirect_uri"));
     }
     Ok(metadata)
@@ -234,6 +272,38 @@ pub(super) async fn resolve(db: &PgPool, id: &str, redirect: &str) -> Result<Met
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_loopback_redirect_changes_only_the_port() {
+        let mut meta: Metadata = serde_json::from_value(json!({
+            "client_id":"https://opencode.ai/oauth/opencode/client.json",
+            "client_name":"opencode", "application_type":"native",
+            "redirect_uris":["http://127.0.0.1/callback","http://[::1]/cb?q=1",
+                "http://localhost/callback","http://127.0.0.1:9000/fixed","https://example.org/cb"]
+        }))
+        .unwrap();
+        meta.validate(meta.client_id.as_deref()).unwrap();
+        let actual = "http://127.0.0.1:36503/callback";
+        assert!(meta.accepts_redirect(actual));
+        assert!(meta.accepts_redirect("http://[::1]:50800/cb?q=1"));
+        for uri in [
+            "http://localhost:36503/callback",
+            "http://127.0.0.2:36503/callback",
+            "http://127.0.0.1:36503/other",
+            "http://127.0.0.1:36503/callback?q=1",
+            "http://127.0.0.1:36503/x/../callback",
+            "http://127.0.0.1:36503/fixed",
+            "http://127.0.0.1:0/callback",
+            "https://example.org:36503/cb",
+            "http://[::1]:50800/cb",
+            "http://127.0.0.1:36503@evil.example/callback",
+        ] {
+            assert!(!meta.accepts_redirect(uri), "{uri}");
+        }
+        meta.application_type = None;
+        assert!(!meta.accepts_redirect(actual));
+        assert!(meta.accepts_redirect("http://127.0.0.1:9000/fixed"));
+    }
 
     #[test]
     fn rejects_internal_and_translation_addresses() {

@@ -257,7 +257,7 @@ pub fn routes(db: PgPool) -> Router {
 
 type Api = Result<Json<Value>, StatusCode>;
 
-async fn status(State(db): State<PgPool>) -> Api {
+pub(crate) async fn status(State(db): State<PgPool>) -> Api {
     let rules = sqlx::query_as::<_, (String, Value, bool)>(
         "SELECT i.origin,to_jsonb(r),s.installation_id IS NOT NULL
         FROM notification_authority r JOIN installations i ON i.id=r.installation_id
@@ -286,7 +286,10 @@ async fn status(State(db): State<PgPool>) -> Api {
     Ok(Json(json!({"warnings":warnings})))
 }
 
-async fn impact(State(db): State<PgPool>, Path((artifact, version)): Path<(Uuid, i32)>) -> Api {
+pub(crate) async fn impact(
+    State(db): State<PgPool>,
+    Path((artifact, version)): Path<(Uuid, i32)>,
+) -> Api {
     access::allowed(&db, "artifact", artifact, "edit")
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;

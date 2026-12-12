@@ -12,7 +12,12 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+mod presentation;
 mod session;
+use crate::{
+    oauth,
+    rpc::{GetConnectionRequest, StartOAuthRequest, connection_service_server::ConnectionService},
+};
 pub(crate) use session::*;
 
 type Result<T> = std::result::Result<T, StatusCode>;
@@ -39,7 +44,14 @@ async fn configuration_only(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(next.run(request).await)
+    let response = next.run(request).await;
+    if matches!(
+        response.status(),
+        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT
+    ) {
+        return Ok((response.status(),page("<h2>Access request unavailable</h2><p>This link may have expired, the app may have changed, or your account may lack access. Open the app again in the same browser. If it still fails, ask the owner to share it with your account.</p><a href=\"/\">Open your apps</a>".into())).into_response());
+    }
+    Ok(response)
 }
 
 async fn destinations(db: &PgPool, actor: &str, version: &Value) -> Result<Value> {
@@ -131,9 +143,9 @@ fn escape(value: &str) -> String {
 fn page(content: String) -> Response {
     ([(header::CACHE_CONTROL, "no-store"),(header::REFERRER_POLICY,"same-origin"),
       (header::CONTENT_SECURITY_POLICY,"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")],
-     Html(format!(r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-     <title>Artifact access</title><style>body{{font:16px/1.45 system-ui;margin:3rem auto;max-width:48rem;padding:0 1rem;overflow-wrap:anywhere}}pre{{white-space:pre-wrap;background:#eee;padding:1rem}}button{{font:inherit;padding:.5rem;margin:.3rem}}</style>
-     <h1>Artifact access</h1>{content}"#))).into_response()
+     Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+     <title>Artifact access</title><style>{}</style>
+     <main><h1>Artifact access</h1>{content}</main></html>"#,presentation::STYLE))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -149,6 +161,35 @@ struct App {
     build: Uuid,
     origin: String,
     version: Value,
+}
+
+pub(crate) async fn missing_connections(
+    oauth: &oauth::Service,
+    actor: &str,
+    version: &Value,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    access::as_actor(actor.to_owned(), async {
+        let mut missing = std::collections::BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        for binding in crate::launch::bindings(version).map_err(internal)? {
+            let id = binding.connection_id;
+            if id == "artifacts" || !seen.insert(id.clone()) {
+                continue;
+            }
+            let connection = oauth
+                .get_connection(tonic::Request::new(GetConnectionRequest { id: id.clone() }))
+                .await
+                .map_err(|_| StatusCode::FORBIDDEN)?
+                .into_inner()
+                .connection
+                .ok_or(StatusCode::FORBIDDEN)?;
+            if !connection.authorized {
+                missing.insert(id, binding.alias);
+            }
+        }
+        Ok(missing)
+    })
+    .await
 }
 
 async fn load(db: &PgPool, actor: &str, req: &Request) -> Result<App> {
@@ -191,6 +232,7 @@ fn fingerprint(app: &App, actor: &str) -> String {
 
 async fn review(
     State(db): State<PgPool>,
+    axum::Extension(oauth): axum::Extension<oauth::Service>,
     headers: HeaderMap,
     uri: Uri,
     Query(req): Query<Request>,
@@ -218,11 +260,12 @@ async fn review(
                     &state
                 };
                 html.push_str(&format!(
-                    r#"<p><a href="/consent?build={build}">{}</a> — {status}</p>"#,
-                    escape(version["title"].as_str().unwrap_or("Untitled"))
+                    r#"<p><a href="/consent?build={build}">{}</a> — {}</p>"#,
+                    escape(version["title"].as_str().unwrap_or("Untitled")),
+                    escape(status)
                 ));
             } else {
-                html.push_str(&format!("<p>{id} — {state}, unavailable</p>"));
+                html.push_str(&format!("<p>{id} — {}, unavailable</p>", escape(&state)));
             }
         }
         return Ok(page(html));
@@ -237,8 +280,9 @@ async fn review(
     .await
     .map_err(internal)?;
     let current = app.manifest();
+    let missing = missing_connections(&oauth, &actor, &app.version).await?;
     let mut html = format!(
-        "<p>Account: {}</p><h2>{}</h2><p>{}</p>",
+        "<p>Account: <bdi>{}</bdi></p><h2><bdi>{}</bdi></h2><p>Origin: <bdi>{}</bdi></p>",
         escape(&actor),
         escape(app.version["title"].as_str().unwrap_or("Untitled")),
         escape(&app.origin)
@@ -263,38 +307,52 @@ async fn review(
     }
     if let Some((prior, state)) = previous {
         if prior == current
+            && missing.is_empty()
             && state == "approved"
             && req.review != Some(true)
             && let Some(id) = req.handoff
         {
             return issue(&db, &actor, id, &app, &headers).await;
         }
-        html.push_str(&format!("<p>Previous decision: {state}</p>"));
+        html.push_str(&format!("<p>Previous decision: {}</p>", escape(&state)));
         if prior != current {
             html.push_str(&format!(
-                "<h3>Access changed. Previous request</h3><pre>{}</pre>",
-                escape(&format!("{prior:#}"))
+                "<details><summary>Access changed. Previous request</summary>{}</details>",
+                presentation::permissions(&prior)
             ));
         }
     }
     let hash = fingerprint(&app, &actor);
-    html.push_str(&format!(r#"<h3>Requested permissions and purposes</h3><pre>{}</pre>
+    if !missing.is_empty() {
+        html.push_str("<h3>Connect your accounts</h3><p>Authorize each required MCP server, then return here to review the app.</p>");
+        for (id, alias) in &missing {
+            let endpoint = app.destinations[alias]["endpoint"]
+                .as_str()
+                .unwrap_or_default();
+            html.push_str(&format!(r#"<article><bdi>{}</bdi><form method="post"><input type="hidden" name="contract" value="{hash}"><button name="connect" value="{}">Connect <bdi>{}</bdi></button></form></article>"#,escape(endpoint),escape(id),escape(alias)));
+        }
+    }
+    let disabled = if missing.is_empty() { "" } else { "disabled" };
+    html.push_str(&format!(r#"<h3>Requested permissions and purposes</h3>{}
         <p>Allow this artifact to use these permissions on your behalf until you revoke access or its request changes.</p>
         <form method="post"><input type="hidden" name="contract" value="{hash}">
-        <button name="choice" value="approve">Allow</button>
+        <button name="choice" value="approve" {disabled}>Allow</button>
         <button name="choice" value="deny">Deny</button>
-        <button name="choice" value="revoke">Revoke access</button></form>"#,escape(&format!("{current:#}"))));
+        <button name="choice" value="revoke">Revoke access</button></form>"#,presentation::permissions(&current)));
     Ok(page(html))
 }
 
 #[derive(Deserialize)]
 struct Decision {
     contract: String,
+    connect: Option<String>,
+    #[serde(default)]
     choice: String,
 }
 
 async fn decide(
     State(db): State<PgPool>,
+    axum::Extension(oauth): axum::Extension<oauth::Service>,
     headers: HeaderMap,
     Query(req): Query<Request>,
     Form(form): Form<Decision>,
@@ -312,6 +370,30 @@ async fn decide(
     let app = load(&db, &actor, &req).await?;
     if fingerprint(&app, &actor) != form.contract {
         return Err(StatusCode::CONFLICT);
+    }
+    if form.connect.is_some() || form.choice == "approve" {
+        let missing = missing_connections(&oauth, &actor, &app.version).await?;
+        if let Some(connection_id) = form.connect {
+            let alias = missing.get(&connection_id).ok_or(StatusCode::CONFLICT)?;
+            let resume = match req.handoff {
+                Some(id) => format!("/consent?handoff={id}&review=true"),
+                None => format!("/consent?build={}&review=true", app.build),
+            };
+            let mut request = tonic::Request::new(StartOAuthRequest { connection_id });
+            request.extensions_mut().insert(oauth::ConsentReturn {
+                path: resume,
+                destination: app.destinations[alias].clone(),
+            });
+            let flow = access::as_actor(actor, oauth.start_o_auth(request)).await;
+            return Ok(match flow {
+                Ok(response)=>redirect(&response.into_inner().authorization_url),
+                Err(e) if e.code()==tonic::Code::Aborted=>return Err(StatusCode::CONFLICT),
+                Err(_)=>page("<h2>Could not start authorization</h2><p>Check the MCP server configuration and try again.</p>".into()),
+            });
+        }
+        if !missing.is_empty() {
+            return Err(StatusCode::CONFLICT);
+        }
     }
     let decision = match form.choice.as_str() {
         "approve" => "approved",

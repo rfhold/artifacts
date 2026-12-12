@@ -22,13 +22,14 @@ use uuid::Uuid;
 use crate::identity;
 pub use tokens::bearer;
 
-const SCOPES: [&str; 6] = [
+const SCOPES: [&str; 7] = [
     "artifacts:read",
     "artifacts:write",
     "stores:read",
     "stores:write",
     "connections:read",
     "connections:write",
+    "access:manage",
 ];
 const PROTECTED: &str = "/.well-known/oauth-protected-resource/mcp";
 
@@ -55,7 +56,7 @@ pub fn routes(db: PgPool) -> Router {
                     .insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
                 r.headers_mut().insert(
                     header::CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
                         .parse()
                         .unwrap(),
                 );
@@ -172,6 +173,31 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+const PAGE: &str = r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>MCP access</title>
+<style>
+body{background:#f4f6fa;color:#192943;font:1rem/1.5 system-ui;margin:auto;max-width:42rem;padding:1.25rem;overflow-wrap:anywhere}
+h1{font-size:1.55rem}ul{padding:0;list-style:none}li{margin:.4rem 0;padding:.65rem;border-radius:.6rem;background:white}
+small{display:block;color:#415474}button{font:inherit;font-weight:600;padding:.7rem 1.4rem;border-radius:.6rem;border:1px solid #728099;background:white;color:#192943}
+button[value=allow]{background:#204eb4;color:white}form{margin-bottom:1rem}
+</style>"#;
+
+fn permissions(scopes: &[String]) -> String {
+    scopes.iter().map(|s| {
+        let action = match s.as_str() {
+            "artifacts:read"=>"View accessible apps, source, builds and notification warnings",
+            "artifacts:write"=>"Create, edit, publish and delete apps and manage origins",
+            "stores:read"=>"Read accessible stores, records and objects",
+            "stores:write"=>"Create, change and delete stores, records and objects",
+            "connections:read"=>"View MCP server settings",
+            "connections:write"=>"Create, change, test and delete MCP connections",
+            "access:manage"=>"View and change sharing, public access and store permissions for resources you administer",
+            _=>"Other permission",
+        };
+        format!("<li>{action}<small>{}</small></li>",escape(s))
+    }).collect()
+}
+
 async fn authorize(
     State(db): State<PgPool>,
     headers: HeaderMap,
@@ -209,7 +235,7 @@ async fn authorize(
     } else {
         "one hour"
     };
-    Ok(Html(format!(r#"<!doctype html><meta charset="utf-8"><title>Authorize MCP access</title>
+    Ok(Html(format!(r#"{PAGE}
         <h1>Allow this client to act as you?</h1>
         <p>Account: <bdi>{}</bdi></p>
         <p>Client ID: <code><bdi>{}</bdi></code></p>
@@ -224,7 +250,7 @@ async fn authorize(
         <button name="decision" value="deny">Deny</button>
         <button name="decision" value="allow">Allow</button></form>"#,
         escape(&user),escape(&request.client_id),escape(&request.redirect_uri),escape(&request.resource),
-        requested.iter().map(|s|format!("<li>{s}</li>")).collect::<String>())).into_response())
+        permissions(&requested))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -304,10 +330,7 @@ async fn grants(State(db): State<PgPool>, headers: HeaderMap) -> Result<Response
     .bind(resource())
     .fetch_all(&db)
     .await?;
-    let mut page = format!(
-        "<!doctype html><meta charset=utf-8><title>MCP access</title><h1>MCP access</h1><p>Account: {}</p>",
-        escape(&user)
-    );
+    let mut page = format!("{PAGE}<h1>MCP access</h1><p>Account: {}</p>", escape(&user));
     if rows.is_empty() {
         page.push_str("<p>No clients have access.</p>");
     }
@@ -315,10 +338,10 @@ async fn grants(State(db): State<PgPool>, headers: HeaderMap) -> Result<Response
         page.push_str(&format!(
             r#"<form method="post" action="/oauth/grants">
             <p>Client ID: <bdi>{}</bdi></p><p>Callback: <bdi>{}</bdi></p>
-            <p>Permissions: {}</p><button name="id" value="{id}">Revoke access</button></form>"#,
+            <ul>{}</ul><button name="id" value="{id}">Revoke access</button></form>"#,
             escape(&client),
             escape(&redirect),
-            escape(&scopes.join(" "))
+            permissions(&scopes)
         ));
     }
     Ok(Html(page).into_response())

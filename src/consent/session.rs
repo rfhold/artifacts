@@ -64,6 +64,53 @@ fn destination(uri: &Uri) -> Result<&str> {
     Ok(path)
 }
 
+fn review_destination(uri: &Uri) -> Result<String> {
+    let next = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .find(|(k, _)| k == "next")
+        .map(|(_, s)| s.into_owned())
+        .unwrap_or_else(|| "/".into());
+    if !next.starts_with('/')
+        || next.starts_with("//")
+        || next.len() > 8192
+        || !next.bytes().all(|c| c.is_ascii_graphic() && c != b'\\')
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let parsed = url::Url::parse(&format!("https://example.org{next}"))
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if parsed.path().starts_with("/_pwa/")
+        || parsed.path().starts_with("/builds/")
+        || parsed
+            .query_pairs()
+            .any(|(key, _)| matches!(key.as_ref(), "__build" | "__frame"))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(next)
+}
+
+#[test]
+fn review_returns_to_local_app_routes_only() {
+    let check = |next: &str| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", next)
+            .finish();
+        review_destination(&format!("/_pwa/sign-in?{query}").parse().unwrap())
+    };
+    let route = "/person?list=2026#comment=abc";
+    assert_eq!(check(route).unwrap(), route);
+    for invalid in [
+        "//other.test",
+        "/\\other.test",
+        "/_pwa/sign-in",
+        "/x/../_pwa/finish",
+        "/?__frame=x",
+        "/x\r\n",
+    ] {
+        assert!(check(invalid).is_err());
+    }
+}
+
 pub(crate) async fn begin(
     db: &PgPool,
     origin: &str,
@@ -74,7 +121,11 @@ pub(crate) async fn begin(
 ) -> Result<Response> {
     let browser = Uuid::new_v4().to_string();
     let review = uri.path() == "/_pwa/review" || uri.path() == "/_pwa/sign-in";
-    let path = if review { "/" } else { destination(uri)? };
+    let path = if review {
+        review_destination(uri)?
+    } else {
+        destination(uri)?.to_owned()
+    };
     sqlx::query("DELETE FROM runtime_handoffs WHERE expires_at<=now()")
         .execute(db)
         .await

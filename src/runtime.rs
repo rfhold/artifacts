@@ -169,7 +169,14 @@ async fn bundle(
         };
         (actor, !hosted)
     };
-    if !consent::permits(db, &actor, artifact, &version, editing).await {
+    if !consent::permits(db, &actor, artifact, &version, editing).await
+        || (navigation
+            && frame.is_none()
+            && actor != "public"
+            && !consent::missing_connections(&service.1, &actor, &version)
+                .await?
+                .is_empty())
+    {
         if navigation
             && frame.is_none()
             && !name.starts_with("assets/")
@@ -268,7 +275,7 @@ async fn bundle(
                     .map_err(internal)?;
                 let key = consent::frame_key(launch);
                 let account = if public {
-                    r#"<a href="/_pwa/sign-in">Sign in</a>"#
+                    r#"<aside id="guest" aria-label="Account"><span>You’re not signed in</span><a href="/_pwa/sign-in">Sign in</a><button aria-label="Dismiss sign-in reminder" type="button">×</button></aside>"#
                 } else {
                     let paused:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM notification_rules WHERE installation_id=$1 AND paused IS NOT NULL)")
                         .bind(device).fetch_one(db).await.map_err(internal)?;
@@ -288,6 +295,9 @@ async fn bundle(
                 let html = format!(
                     r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
                 <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}a{{position:fixed;right:.4rem;bottom:.4rem;background:#fff;color:#162235;padding:.4rem;border-radius:.4rem;font-size:13px}}
+                #guest{{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));right:12px;max-width:calc(100vw - 44px);background:#162235;color:white;display:flex;align-items:center;gap:10px;border-radius:14px;padding:6px 4px 6px 16px;box-shadow:0 4px 24px #0004;font-size:14px}}
+                #guest a{{position:static;white-space:nowrap;font-weight:600;text-decoration:none;padding:10px 14px}}#guest button{{background:none;color:inherit;font-size:22px;cursor:pointer;border:0;width:40px;height:44px}}
+                #guest.compact{{padding:0}}#guest.compact :is(span,button){{display:none}}#guest.compact a{{border:1px solid #aaa}}
                 #update{{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;background:#162235;color:white;padding:12px 16px;border-radius:12px;box-shadow:0 4px 24px #0004}}
                 #update button{{cursor:pointer;font:inherit;border:0;border-radius:6px;margin-left:8px;padding:6px 10px}}#later{{background:none;color:white}}</style>
                 <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>

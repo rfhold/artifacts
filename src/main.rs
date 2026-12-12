@@ -423,7 +423,7 @@ async fn main() -> anyhow::Result<()> {
         .layer(tonic_web::GrpcWebLayer::new())
         .route(
             "/oauth/callback",
-            axum::routing::get(oauth::callback).with_state(oauth),
+            axum::routing::get(oauth::callback).with_state(oauth.clone()),
         )
         .merge(access::routes(db.clone()))
         .merge(rules::routes(db.clone()))
@@ -441,7 +441,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .merge(identity::routes(db.clone()))
         .merge(authorization::routes(db.clone()))
-        .merge(consent::routes(db.clone()))
+        .merge(consent::routes(db.clone()).layer(axum::Extension(oauth)))
         .route(
             "/oauth/client-metadata.json",
             axum::routing::get(|| async { axum::Json(oauth::client_metadata()) }),
