@@ -285,6 +285,11 @@ A Configuration launch pins its build, origin and versioned bindings
 for up to eight hours. Changing the origin revokes existing launches.
 The host checks the sandboxed frame window and opaque origin, then transfers a dedicated port.
 Historical builds also use an opaque sandbox so they cannot use the promoted host's browser session.
+
+Use `<a href="https://example.com" target="_blank" rel="noopener noreferrer">View product</a>`
+for external links. A click opens a normal tab without giving the destination
+access to the opener. The artifact remains sandboxed.
+
 The frame sees aliases; only the host sends launch handles to `BridgeService`.
 The server checks allowed operations, optional tool names and resource URI
 prefixes. Empty operation lists grant nothing. Imports run with the importing

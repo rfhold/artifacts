@@ -144,7 +144,7 @@ async fn bundle(
                     r#"<!doctype html><html><head><title>Artifacts</title><meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
                 <style>body{{background:#162235;color:white;font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}</style>
                 <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}'</script><script type="module" src="/_pwa/host.js"></script></head>
-                <body><iframe title="Application" sandbox="allow-scripts allow-forms"></iframe></body></html>"#
+                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe></body></html>"#
                 );
                 return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; frame-src 'self'")],axum::response::Html(html)).into_response());
             }
@@ -208,9 +208,9 @@ async fn bundle(
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         axum::http::HeaderValue::from_static(if hosted {
-            "sandbox allow-scripts allow-forms; frame-ancestors 'self'; worker-src 'none'"
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'self'; worker-src 'none'"
         } else {
-            "sandbox allow-scripts allow-forms; worker-src 'none'"
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; worker-src 'none'"
         }),
     );
     Ok(response)
