@@ -13,7 +13,7 @@ function localURL(value) {
 self.addEventListener('push', event => {
   const { title, body, url, tag, icon } = event.data.json()
   event.waitUntil(self.registration.showNotification(title, {
-    body, tag, icon: localURL(icon), data: { url: localURL(url) },
+    body, tag, icon: localURL(icon) || '/_pwa/192.png', data: { url: localURL(url) },
   }))
 })
 

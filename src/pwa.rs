@@ -49,15 +49,12 @@ pub fn validate(version: &Value) -> Result<(), Status> {
     Ok(())
 }
 
-pub fn prefix() -> &'static str {
-    if std::env::var("PWA_HOST_PREFIX").as_deref() == Ok("install-") {
-        "install-"
-    } else {
-        "install."
-    }
-}
-
-pub fn asset(path: &str, p: &Value) -> Option<Response> {
+pub fn asset(
+    path: &str,
+    p: &Value,
+    look: &crate::appearance::Appearance,
+    build: Uuid,
+) -> Option<Response> {
     let (mime, body): (&str, Body) = match path {
         "/_pwa/host.js" => (
             "text/javascript",
@@ -67,29 +64,22 @@ pub fn asset(path: &str, p: &Value) -> Option<Response> {
             "text/javascript",
             include_str!("../shells/bridge/index.mjs").into(),
         ),
+        "/_pwa/build" => ("text/plain", build.to_string().into()),
         _ if p["enabled"] != true
             && (path.starts_with("/_pwa/") || path == "/manifest.webmanifest") =>
         {
             return Some(StatusCode::NOT_FOUND.into_response());
         }
         "/manifest.webmanifest" => {
-            let mut icons = json!([{"src":"/_pwa/192.png","sizes":"192x192","type":"image/png"},{"src":"/_pwa/512.png","sizes":"512x512","type":"image/png"}]);
-            if p["icon"].is_string() {
-                icons
-                    .as_array_mut()?
-                    .insert(0, json!({"src":"/_pwa/icon","sizes":"any"}));
-            }
-            let manifest = json!({"id":"/","start_url":"/","scope":"/","name":p["name"],"short_name":p.get("shortName").unwrap_or(&p["name"]),"display":p["display"].as_str().unwrap_or("standalone"),"theme_color":p["themeColor"].as_str().unwrap_or("#162235"),"background_color":"#162235","icons":icons});
+            let icons = [192, 512].map(|size| {
+                json!({
+                    "src": format!("/_pwa/{size}.png?v={build}"),
+                    "sizes": format!("{size}x{size}"), "type":"image/png"
+                })
+            });
+            let manifest = json!({"id":"/","start_url":"/","scope":"/","name":p["name"],"short_name":p.get("shortName").unwrap_or(&p["name"]),"display":p["display"].as_str().unwrap_or("standalone"),"theme_color":look.theme,"background_color":look.background,"icons":icons});
             ("application/manifest+json", manifest.to_string().into())
         }
-        "/_pwa/192.png" => (
-            "image/png",
-            include_bytes!("app-small.png").as_slice().into(),
-        ),
-        "/_pwa/512.png" => (
-            "image/png",
-            include_bytes!("app-icon.png").as_slice().into(),
-        ),
         "/_pwa/worker.js" => (
             "text/javascript",
             include_str!("../shells/bridge/worker.js").into(),
@@ -160,14 +150,13 @@ async fn dispatch(
     let (artifact,origin_id,snapshot):(Uuid,Uuid,Value)=sqlx::query_as("SELECT d.id,o.id,d.body->'versions'->(b.version-1)
       FROM documents d
       JOIN origins o ON o.id=d.origin_id JOIN promotions pr ON pr.artifact_id=d.id JOIN builds b ON b.id=pr.active
-      WHERE d.owner_id=$1 AND d.kind='artifact' AND replace(o.origin,'://','://'||$2)=$3
-      AND b.id=$4 AND b.artifact_id=d.id AND b.status='succeeded'
+      WHERE d.owner_id=$1 AND d.kind='artifact' AND o.origin=$2
+      AND b.id=$3 AND b.artifact_id=d.id AND b.status='succeeded'
       FOR SHARE OF pr,d,o")
-      .bind(OWNER).bind(if host.starts_with(prefix()) {prefix()} else {""}).bind(origin).bind(build)
+      .bind(OWNER).bind(origin).bind(build)
       .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(denied)?;
     let enabled = snapshot["pwa"]["enabled"] == true;
-    if !enabled && (host.starts_with(prefix()) || !matches!(action, "session" | "call" | "stream"))
-    {
+    if !enabled && !matches!(action, "session" | "call" | "stream") {
         return Err(denied());
     }
     let secure = origin.starts_with("https://")

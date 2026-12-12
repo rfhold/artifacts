@@ -170,7 +170,7 @@ test('worker opens only same-origin notification targets', async () => {
   for (const url of ['/todos/abc', '//other.test', 'javascript:alert(1)', 'blob:https://install.test/id']) {
     handlers.push({ data: { json: () => ({ title: 'Todo', url, icon: '//other.test/icon' }) }, waitUntil })
     await pending
-    assert.equal(notification.icon, undefined)
+    assert.equal(notification.icon, '/_pwa/192.png')
     handlers.notificationclick({ notification, waitUntil })
     await pending
   }

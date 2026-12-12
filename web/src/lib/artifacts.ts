@@ -10,6 +10,7 @@ export type ServerBinding = {
 }
 
 type Metadata = {
+  appearance?: { pageTitle?: string; icon?: string; themeColor?: string; backgroundColor?: string }
   config?: Record<string, unknown>
   bindings?: ServerBinding[]
   title: string

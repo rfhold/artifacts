@@ -82,12 +82,12 @@ pub async fn permitted(db: &PgPool, installation: Uuid, id: &str) -> anyhow::Res
       JOIN documents d ON d.id=i.artifact_id AND d.kind='artifact' AND d.owner_id=i.owner_id
       JOIN origins o ON o.id=d.origin_id JOIN promotions pr ON pr.artifact_id=d.id JOIN builds b ON b.id=pr.active
       WHERE i.owner_id=$1 AND i.id=$2 AND r.id=$3 AND i.paired AND i.expires_at>now()
-      AND (o.origin=i.origin OR replace(o.origin,'://','://'||$4)=i.origin)
+      AND o.origin=i.origin
       AND (r.connection_id='artifacts' OR EXISTS(
         SELECT FROM documents c LEFT JOIN connection_oauth a ON a.owner_id=c.owner_id AND a.connection_id=c.id
         WHERE c.owner_id=i.owner_id AND c.kind='connection' AND c.id::text=r.connection_id
         AND (c.body->>'auth'='none' OR a.status='authorized')))")
-      .bind(OWNER).bind(installation).bind(id).bind(crate::pwa::prefix()).fetch_optional(db).await?;
+      .bind(OWNER).bind(installation).bind(id).fetch_optional(db).await?;
     let Some((version, p, connection)) = row else {
         return Ok(false);
     };

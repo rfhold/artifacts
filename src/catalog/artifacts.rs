@@ -29,6 +29,7 @@ pub(super) struct Create {
     bindings: Option<Vec<Grant>>,
     /// Public JSON settings bundled with this version, exposed via shell:config.
     config: Option<BTreeMap<String, Value>>,
+    appearance: Option<crate::appearance::Settings>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -47,6 +48,8 @@ pub(super) struct Update {
     bindings: Option<Vec<Grant>>,
     /// Replace public shell:config settings. Omit to keep them, or pass {} to clear.
     config: Option<BTreeMap<String, Value>>,
+    /// Replace appearance. Omit to keep it or pass {} to reset.
+    appearance: Option<crate::appearance::Settings>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -153,6 +156,7 @@ pub(super) async fn create_artifact(storage: &Storage, input: Create) -> Output 
         origin_id: input.origin_id,
         bindings: input.bindings,
         config: input.config,
+        appearance: input.appearance,
         files: Some(
             files
                 .into_iter()
@@ -196,6 +200,9 @@ async fn append(storage: &Storage, input: Update, mut body: Value) -> Output {
     }
     if let Some(config) = input.config {
         next["config"] = json!(config)
+    }
+    if let Some(appearance) = input.appearance {
+        next["appearance"] = json!(appearance)
     }
     let entry = next["entry"].clone();
     let files = next["files"]

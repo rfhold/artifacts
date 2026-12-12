@@ -1,10 +1,71 @@
 import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
 
 const frame = document.querySelector('iframe')
+const defaultTitle = document.title
+window.addEventListener('message', event => {
+  if (event.source !== frame.contentWindow || event.origin !== 'null' ||
+      event.data?.type !== 'artifact.title' || typeof event.data.title !== 'string') return
+  document.title = event.data.title.trim().slice(0, 512) || defaultTitle
+})
 const url = new URL(location.href)
 url.searchParams.set('__build', window.__artifactBuild)
 const jobs = new Map()
 const device = window.__installable ? { ...notifications, disconnect } : {}
+
+function watchUpdates() {
+  const toast = document.querySelector('#update')
+  let checking = false
+  let ready
+  let deferredUntil = 0
+  const refresh = document.querySelector('#refresh')
+  refresh.onclick = () => check(true)
+  document.querySelector('#later').onclick = () => {
+    deferredUntil = Date.now() + 30 * 60_000
+    toast.hidden = true
+  }
+
+  async function download(path) {
+    const response = await fetch(path, { signal: AbortSignal.timeout(60_000), redirect: 'error' })
+    if (!response.ok) throw Error('Update unavailable')
+    return response
+  }
+
+  const current = async () => (await download('/_pwa/build')).text()
+  async function check(refreshRequested = false) {
+    if (checking) return
+    checking = true
+    refresh.disabled = true
+    try {
+      const build = await current()
+      if (build !== ready) toast.hidden = true
+      if (build === window.__artifactBuild || !/^[a-f0-9-]{36}$/.test(build)) return
+      if (refreshRequested === true && build === ready && !toast.hidden) return location.reload()
+      if (build !== ready) {
+        const root = `/builds/${build}/`
+        const files = await (await download(root + 'manifest.json')).json()
+        for (const file of files) {
+          if (file !== 'index.html' && !file.startsWith('assets/')) continue
+          const path = file.split('/').map(encodeURIComponent).join('/')
+          await (await download(root + path)).arrayBuffer()
+        }
+        if (build !== await current()) return
+        ready = build
+        deferredUntil = 0
+      }
+      toast.hidden = Date.now() < deferredUntil
+    } catch {
+      // Retry incomplete downloads on the next check.
+    } finally {
+      refresh.disabled = false
+      checking = false
+    }
+  }
+  setInterval(check, 60_000)
+  window.addEventListener('online', check)
+  window.addEventListener('pageshow', check)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check() })
+  void check()
+}
 
 async function handle(port, data) {
   const { id, type, method, alias, paramsJson, stream, args } = data
@@ -79,6 +140,7 @@ try {
     frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers() }, '*', [port2])
   })
   frame.src = url
+  if (window.__installable) watchUpdates()
 } catch (error) {
   document.body.textContent = error.message
 }

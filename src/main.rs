@@ -7,11 +7,13 @@ use sqlx::{PgPool, migrate::Migrator};
 use tonic::{Request, Response, Status, service::Routes};
 use tower_http::services::{ServeDir, ServeFile};
 
+mod appearance;
 mod bridge;
 mod builds;
 mod catalog;
 mod events;
 mod graph;
+mod icons;
 mod launch;
 mod mcp;
 mod oauth;
@@ -123,6 +125,7 @@ fn validate(kind: DocumentKind, old: Option<&Value>, body: &Value) -> Result<(),
             if versions.len() > previous.len() {
                 launch::bindings(latest)?;
                 pwa::validate(latest)?;
+                appearance::validate(latest)?;
                 shells::validate_entry(
                     latest["shellId"].as_str().ok_or_else(invalid)?,
                     latest["entry"].as_str().ok_or_else(invalid)?,

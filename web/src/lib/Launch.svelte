@@ -54,7 +54,19 @@
   })
 
   function connect(frame: HTMLIFrameElement, session: LaunchArtifactResponse) {
-    return { destroy: attachBridge(frame, session, close, value => dirty = value, onRoute) }
+    const detach = attachBridge(frame, session, close, value => dirty = value, onRoute)
+    const initial = document.title
+    function title(event: MessageEvent) {
+      if (event.source !== frame.contentWindow || event.origin !== 'null' ||
+          event.data?.type !== 'artifact.title' || typeof event.data.title !== 'string') return
+      document.title = event.data.title.trim().slice(0, 512) || initial
+    }
+    window.addEventListener('message', title)
+    return { destroy() {
+      window.removeEventListener('message', title)
+      document.title = initial
+      detach()
+    } }
   }
 
   function initialUrl(src: string) {

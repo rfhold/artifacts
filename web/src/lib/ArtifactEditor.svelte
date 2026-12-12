@@ -147,11 +147,15 @@
       error = 'Artifact configuration must be a JSON object.'
       return
     }
+    const appearance = {
+      pageTitle: field('pageTitle') || undefined, icon: field('icon') || undefined,
+      themeColor: field('themeColor'), backgroundColor: field('backgroundColor'),
+    }
     const pwa = data.has('pwa') ? {
       enabled: true, name: field('appName') || field('title'), shortName: field('shortName') || undefined,
-      icon: field('icon') || undefined, themeColor: field('themeColor'), display: field('display'),
+      display: field('display'),
     } : undefined
-    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), imports, exports, bindings, config, pwa }
+    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), imports, exports, bindings, config, appearance, pwa }
     if (!shell || !shell.entryExtensions.some(ext => fields.entry.endsWith(ext))) {
       error = shell ? `Entry must end in ${shell.entryExtensions.join(' or ')}.` : 'Choose a shell.'
       return
@@ -253,12 +257,17 @@
         {/if}
       {/key}
       <fieldset>
+        <legend>Appearance</legend>
+        <TextField name="pageTitle" label="Page title" hint="Defaults to the artifact name. The app can change it with document.title." value={version?.appearance?.pageTitle} />
+        <TextField name="icon" label="Icon file" value={(version?.appearance ?? version?.pwa)?.icon} hint="Optional PNG, WebP or SVG under assets/, e.g. assets/icon.svg." />
+        <label>Theme <input type="color" name="themeColor" value={(version?.appearance ?? version?.pwa)?.themeColor ?? '#162235'} /></label>
+        <label>Background <input type="color" name="backgroundColor" value={version?.appearance?.backgroundColor ?? '#ffffff'} /></label>
+      </fieldset>
+      <fieldset>
         <legend>Progressive web app</legend>
         <label><input type="checkbox" name="pwa" checked={version?.pwa?.enabled} /> Enable installation when promoted</label>
         <TextField name="appName" label="App name (defaults to title)" value={version?.pwa?.name} />
         <TextField name="shortName" label="Short name" value={version?.pwa?.shortName} />
-        <TextField name="icon" label="Icon file (optional, e.g. assets/icon.svg)" value={version?.pwa?.icon} />
-        <label>Theme <input type="color" name="themeColor" value={version?.pwa?.themeColor ?? '#162235'} /></label>
         <label>Display
           <select name="display" value={version?.pwa?.display ?? 'standalone'}>
             <option>standalone</option><option>fullscreen</option><option>minimal-ui</option><option>browser</option>

@@ -115,7 +115,6 @@ const webEnv = [
   { name: "MCP_HOST", value: hostname },
   { name: "OAUTH_CALLBACK_URL", value: `https://${hostname}/oauth/callback` },
   { name: "OAUTH_KEY_PATH", value: "/var/lib/artifacts/oauth.key" },
-  { name: "PWA_HOST_PREFIX", value: "install-" },
   { name: "VAPID_SUBJECT", value: `https://${hostname}` },
 ];
 

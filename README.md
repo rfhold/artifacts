@@ -329,11 +329,24 @@ and tool calls, and cancels pending requests on close. Tool failures can return
    The notification links to the new task. Turn the preference off in Todo,
    disconnect that device, or reset browser sessions in artifact settings.
 
-For other artifacts, enable installation in **Settings**, choose a name,
-theme, display mode and optional icon file (`assets/icon.svg`, PNG or WebP),
-save and promote. Grant **Stream events** for notification rules.
-Use HTTPS outside localhost. Existing `install.` aliases (`install-` in
-production) still work for installable apps and keep their own device settings.
+In **Settings → Appearance**, set a page title, theme color, background and
+icon independently of installation. Each version stores these in `appearance`
+(`pageTitle`, `themeColor`, `backgroundColor`, `icon`). Defaults are the
+artifact title, `#162235`, white and the platform icon. Changes to `document.title`
+update the browser tab. Add an SVG, PNG or WebP under `assets/` and enter its
+path to generate the favicon, Apple touch icon, install and notification icons.
+Use rasters up to 2048 × 2048 (4 MiB) or simple SVG paths (256 KiB).
+Convert text to paths and avoid filters, masks, patterns and embedded images.
+Missing or unreadable files fall back to the platform icon.
+
+To enable installation, choose a name and display mode under **Progressive
+web app**, save and promote. While open, the shell checks for promotions
+every minute and on resume or reconnect. It downloads the new build into
+the browser cache before offering **Refresh** or **Later** (30 minutes).
+Browsers can suspend background tabs. Reloading requires a connection.
+Grant **Stream events** for notification rules.
+Use the same assigned origin for browsing, installation and notifications.
+Use HTTPS outside localhost.
 
 The platform starts a browser session automatically on the promoted URL.
 It reuses a host-only HttpOnly cookie for up to one year. **Reset browser
@@ -422,8 +435,6 @@ Point both DNS names at that gateway and attach certificates covering:
 - `artifacts.holdenitdown.net`: configuration, gRPC-Web, `/mcp` and OAuth callback.
 - `*.artifacts.holdenitdown.net`: runtime origins and installed apps. Register
   a single-label HTTPS origin such as `https://todo.artifacts.holdenitdown.net`.
-  Production sets `PWA_HOST_PREFIX=install-`, so its install alias is
-  `https://install-todo.artifacts.holdenitdown.net`. The prefix is reserved.
 
 All users who can reach the configuration host have default-owner access.
 Production starts with its own database and bucket. CloudNativePG runs daily

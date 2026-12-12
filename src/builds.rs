@@ -210,9 +210,7 @@ fn normalize_origin(value: &str) -> Result<String, Status> {
     }
     let url = url::Url::parse(value).map_err(|_| invalid())?;
     if !matches!(url.scheme(), "http" | "https")
-        || url
-            .host_str()
-            .is_none_or(|host| host.contains('*') || host.starts_with(crate::pwa::prefix()))
+        || url.host_str().is_none_or(|host| host.contains('*'))
     {
         return Err(invalid());
     }
@@ -223,11 +221,9 @@ const ORIGIN: &str = "SELECT o.id::text, o.origin, coalesce(d.id::text,'') AS ar
     FROM origins o LEFT JOIN documents d ON d.origin_id=o.id AND d.kind='artifact' AND d.owner_id=$1";
 
 fn origin(row: PgRow) -> Origin {
-    let origin: String = row.get("origin");
     Origin {
         id: row.get("id"),
-        install_origin: origin.replacen("://", &format!("://{}", crate::pwa::prefix()), 1),
-        origin,
+        origin: row.get("origin"),
         artifact_id: row.get("artifact_id"),
     }
 }

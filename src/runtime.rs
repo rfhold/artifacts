@@ -45,11 +45,6 @@ async fn bundle(
 ) -> Result<Response, StatusCode> {
     let host = authority(&headers, &uri)?;
     let runtime = &service.0;
-    let install = host.starts_with(pwa::prefix());
-    let host = host.strip_prefix(pwa::prefix()).unwrap_or(&host);
-    if install && uri.path().starts_with("/builds/") {
-        return Err(StatusCode::NOT_FOUND);
-    }
     if headers.contains_key("service-worker") && uri.path() != "/_pwa/worker.js" {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -84,47 +79,31 @@ async fn bundle(
     .map_err(internal)?
     .ok_or(StatusCode::NOT_FOUND)?;
     let hosted = preview.is_none();
-    let mut enabled = false;
+    let version = settings.ok_or(StatusCode::NOT_FOUND)?;
+    let look = crate::appearance::Appearance::new(&version);
+    let size = match name {
+        "_pwa/32.png" => Some(32),
+        "_pwa/180.png" => Some(180),
+        "_pwa/192.png" | "_pwa/icon" => Some(192),
+        "_pwa/512.png" => Some(512),
+        _ => None,
+    };
+    if let Some(size) = size {
+        let png = crate::icons::png(runtime, look.hash, size).await;
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            png,
+        )
+            .into_response());
+    }
+    let settings = &version["pwa"];
+    let enabled = hosted && settings["enabled"] == true;
     if hosted {
-        let version = settings.ok_or(StatusCode::NOT_FOUND)?;
-        let settings = &version["pwa"];
-        enabled = settings["enabled"] == true;
-        if install && !enabled {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        if enabled && uri.path() == "/_pwa/icon" {
-            let file = version["files"]
-                .as_array()
-                .and_then(|files| files.iter().find(|f| f["path"] == settings["icon"]))
-                .ok_or(StatusCode::NOT_FOUND)?;
-            let hash = file["data"]["sha256"]
-                .as_str()
-                .ok_or(StatusCode::NOT_FOUND)?;
-            let mime = match settings["icon"].as_str().and_then(|s| s.rsplit('.').next()) {
-                Some("png") => "image/png",
-                Some("svg") => "image/svg+xml",
-                Some("webp") => "image/webp",
-                _ => return Err(StatusCode::NOT_FOUND),
-            };
-            let blob = runtime
-                .blobs
-                .get(&format!("{}/{hash}", crate::OWNER).into())
-                .await
-                .map_err(internal)?;
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, mime),
-                    (
-                        header::CONTENT_SECURITY_POLICY,
-                        "sandbox; default-src 'none'",
-                    ),
-                    (header::CACHE_CONTROL, "no-cache"),
-                ],
-                Body::from_stream(blob.into_stream()),
-            )
-                .into_response());
-        }
-        if let Some(response) = pwa::asset(uri.path(), settings) {
+        if let Some(response) = pwa::asset(uri.path(), settings, &look, build) {
             return Ok(response);
         }
         if !name.starts_with("assets/") {
@@ -140,11 +119,16 @@ async fn bundle(
                 } else {
                     ""
                 };
+                let head = look.head("/", build);
+                let background = look.background;
                 let html = format!(
-                    r#"<!doctype html><html><head><title>Artifacts</title><meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
-                <style>body{{background:#162235;color:white;font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}</style>
+                    r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
+                <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}
+                #update{{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;background:#162235;color:white;padding:12px 16px;border-radius:12px;box-shadow:0 4px 24px #0004}}
+                #update button{{cursor:pointer;font:inherit;border:0;border-radius:6px;margin-left:8px;padding:6px 10px}}#later{{background:none;color:white}}</style>
                 <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}'</script><script type="module" src="/_pwa/host.js"></script></head>
-                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe></body></html>"#
+                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>
+                <div id="update" role="status" hidden>Update ready<button id="refresh">Refresh</button><button id="later">Later</button></div></body></html>"#
                 );
                 return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; frame-src 'self'")],axum::response::Html(html)).into_response());
             }
@@ -182,12 +166,23 @@ async fn bundle(
         let bytes = object.bytes().await.map_err(internal)?;
         let html = std::str::from_utf8(&bytes).map_err(internal)?;
         let root = preview.map_or_else(|| "/".to_owned(), |id| format!("/builds/{id}/"));
-        let html = if hosted {
-            html.replacen("<head>",&format!("<head><script>window.__artifactsPwa={enabled};window.__artifactBuild='{build}'</script>"),1)
-        } else {
-            html.replace("./assets/", &format!("/builds/{build}/assets/"))
-        };
-        Body::from(html.replacen("<head>", &format!("<head><base href=\"{root}\">"), 1))
+        let html = html.replace("./assets/", &format!("/builds/{build}/assets/"));
+        let head = look.head(&root, build);
+        let background = look.background;
+        let metadata = format!(
+            r#"{head}<style>:where(html){{background:{background}}}</style>
+            <script>window.__artifactsPwa={enabled};window.__artifactBuild='{build}'</script>
+            <script>{}</script>"#,
+            include_str!("../shells/bridge/title.js")
+        );
+        let html = html
+            .replace("<title>Svelte v0</title>", "")
+            .replace("<title>Solid v0</title>", "");
+        Body::from(html.replacen(
+            "<head>",
+            &format!("<head><meta charset=\"utf-8\"><base href=\"{root}\">{metadata}"),
+            1,
+        ))
     } else {
         Body::from_stream(object.into_stream())
     };
