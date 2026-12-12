@@ -58,6 +58,26 @@ pub fn authority(headers: &HeaderMap, uri: &Uri) -> Result<String, StatusCode> {
     Ok(host.to_ascii_lowercase())
 }
 
+const ACCOUNT_STYLE: &str = r#"
+#account{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));right:12px;max-width:calc(100vw - 44px);background:#162235;color:white;display:flex;align-items:center;gap:10px;border-radius:14px;padding:6px 4px 6px 16px;box-shadow:0 4px 24px #0004;font-size:14px}
+#account a{position:static;white-space:nowrap;font-weight:600;text-decoration:none;padding:10px 14px;background:white;color:#162235;border-radius:8px}
+#account button{background:none;color:inherit;font-size:22px;cursor:pointer;border:0;width:40px;height:44px}
+#account.compact{padding:0}#account.compact :is(span,button){display:none}#account.compact a{border:1px solid #aaa}
+body:has(#update:not([hidden])) #account{display:none}
+"#;
+
+fn account_status(message: &str, guest: bool) -> String {
+    let (path, label) = if guest {
+        ("sign-in", "Sign in")
+    } else {
+        ("review", "Review access")
+    };
+    let class = if message.is_empty() { "compact" } else { "" };
+    format!(
+        r#"<aside id="account" class="{class}" aria-label="Account"><span role="status">{message}</span><a href="/_pwa/{path}">{label}</a><button aria-label="Dismiss reminder" type="button">×</button></aside>"#
+    )
+}
+
 async fn bundle(
     State(service): State<Service>,
     uri: Uri,
@@ -169,14 +189,42 @@ async fn bundle(
         };
         (actor, !hosted)
     };
+    let checking = matches!(uri.path(), "/_pwa/build" | "/_pwa/prefetch")
+        && headers.contains_key("x-artifact-device");
+    let signed_in = frame.is_none() && actor != "public";
     if !consent::permits(db, &actor, artifact, &version, editing).await
-        || (navigation
-            && frame.is_none()
-            && actor != "public"
+        || ((navigation || checking)
+            && signed_in
             && !consent::missing_connections(&service.1, &actor, &version)
                 .await?
                 .is_empty())
     {
+        if hosted
+            && signed_in
+            && (checking || navigation)
+            && crate::access::as_actor(
+                actor.clone(),
+                crate::access::allowed(db, "artifact", artifact, "view"),
+            )
+            .await
+            .is_ok()
+        {
+            if checking
+                && device.is_some_and(|id| {
+                    headers["x-artifact-device"].as_bytes() == id.to_string().as_bytes()
+                })
+            {
+                return Err(StatusCode::PRECONDITION_REQUIRED);
+            }
+            if navigation && !name.starts_with("assets/") && !name.starts_with("_pwa/") {
+                let account = account_status("Access needs review", false);
+                return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")],
+                    axum::response::Html(format!(r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+                    <title>Review access</title><style>body{{font:16px system-ui;color:#162235;background:#f4f6fa;margin:10vh auto;max-width:32rem;padding:1rem}}{ACCOUNT_STYLE}</style>
+                    <h1>Review access</h1><p>Check the requested permissions and connected accounts before opening this app.</p>{account}
+                    <script>const a=document.querySelector('#account a');a.search=new URLSearchParams({{next:location.pathname+location.search+location.hash}});document.querySelector('button').onclick=()=>a.parentElement.classList.add('compact')</script>"#))).into_response());
+            }
+        }
         if navigation
             && frame.is_none()
             && !name.starts_with("assets/")
@@ -275,15 +323,11 @@ async fn bundle(
                     .map_err(internal)?;
                 let key = consent::frame_key(launch);
                 let account = if public {
-                    r#"<aside id="guest" aria-label="Account"><span>You’re not signed in</span><a href="/_pwa/sign-in">Sign in</a><button aria-label="Dismiss sign-in reminder" type="button">×</button></aside>"#
+                    account_status("You’re not signed in", true)
                 } else {
                     let paused:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM notification_rules WHERE installation_id=$1 AND paused IS NOT NULL)")
                         .bind(device).fetch_one(db).await.map_err(internal)?;
-                    if paused {
-                        r#"<a href="/_pwa/review">Notifications paused. Review access</a>"#
-                    } else {
-                        r#"<a href="/_pwa/review">Review access</a>"#
-                    }
+                    account_status(if paused { "Notifications paused" } else { "" }, false)
                 };
                 let manifest = if enabled {
                     r#"<link rel="manifest" crossorigin="use-credentials" href="/manifest.webmanifest">"#
@@ -295,9 +339,7 @@ async fn bundle(
                 let html = format!(
                     r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
                 <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}a{{position:fixed;right:.4rem;bottom:.4rem;background:#fff;color:#162235;padding:.4rem;border-radius:.4rem;font-size:13px}}
-                #guest{{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));right:12px;max-width:calc(100vw - 44px);background:#162235;color:white;display:flex;align-items:center;gap:10px;border-radius:14px;padding:6px 4px 6px 16px;box-shadow:0 4px 24px #0004;font-size:14px}}
-                #guest a{{position:static;white-space:nowrap;font-weight:600;text-decoration:none;padding:10px 14px}}#guest button{{background:none;color:inherit;font-size:22px;cursor:pointer;border:0;width:40px;height:44px}}
-                #guest.compact{{padding:0}}#guest.compact :is(span,button){{display:none}}#guest.compact a{{border:1px solid #aaa}}
+                {ACCOUNT_STYLE}
                 #update{{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;background:#162235;color:white;padding:12px 16px;border-radius:12px;box-shadow:0 4px 24px #0004}}
                 #update button{{cursor:pointer;font:inherit;border:0;border-radius:6px;margin-left:8px;padding:6px 10px}}#later{{background:none;color:white}}</style>
                 <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>

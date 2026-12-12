@@ -271,8 +271,9 @@ async fn review(
         return Ok(page(html));
     }
     let app = load(&db, &actor, &req).await?;
-    let previous: Option<(Value, String)> = sqlx::query_as(
-        "SELECT manifest,decision FROM artifact_consents WHERE actor=$1 AND artifact_id=$2",
+    let previous: Option<(Value, String, String)> = sqlx::query_as(
+        "SELECT manifest,decision,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
+         FROM artifact_consents WHERE actor=$1 AND artifact_id=$2",
     )
     .bind(&actor)
     .bind(app.artifact)
@@ -305,7 +306,7 @@ async fn review(
         };
         html.push_str(&format!("<p>Notifications paused: {message}</p>"));
     }
-    if let Some((prior, state)) = previous {
+    if let Some((prior, state, when)) = previous {
         if prior == current
             && missing.is_empty()
             && state == "approved"
@@ -314,7 +315,13 @@ async fn review(
         {
             return issue(&db, &actor, id, &app, &headers).await;
         }
-        html.push_str(&format!("<p>Previous decision: {}</p>", escape(&state)));
+        let label = match (state.as_str(), prior == current) {
+            ("approved", true) => "Access approved",
+            ("approved", false) => "Previous permissions approved",
+            ("denied", _) => "Access denied",
+            _ => "Access revoked",
+        };
+        html.push_str(&format!("<p>{label} on {when} UTC</p>"));
         if prior != current {
             html.push_str(&format!(
                 "<details><summary>Access changed. Previous request</summary>{}</details>",

@@ -1,8 +1,8 @@
 import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
 
 const frame = document.querySelector('iframe')
-const guest = document.querySelector('#guest')
-if (guest) guest.querySelector('button').onclick = () => guest.classList.add('compact')
+const notice = document.querySelector('#account')
+if (notice) notice.querySelector('button').onclick = () => notice.classList.add('compact')
 const account = document.querySelector('a[href="/_pwa/sign-in"],a[href="/_pwa/review"]')
 function syncAccount() {
   if (!account) return
@@ -98,7 +98,18 @@ function watchUpdates() {
       headers: { 'X-Artifact-Device': window.__artifactDevice },
       signal: AbortSignal.timeout(60_000), redirect: 'error',
     })
-    if ([401, 403].includes(response.status)) location.reload()
+    if (response.status === 428 && notice && account?.pathname === '/_pwa/review') {
+      toast.hidden = true
+      if (!notice.dataset.review) {
+        notice.dataset.review = 'required'
+        notice.querySelector('span').textContent = 'Access needs review'
+        notice.classList.remove('compact')
+      }
+    } else if ([401, 403].includes(response.status)) location.reload()
+    else if (response.ok && notice?.dataset.review) {
+      delete notice.dataset.review
+      notice.classList.add('compact')
+    }
     if (!response.ok) throw Error('Update unavailable')
     return response
   }
