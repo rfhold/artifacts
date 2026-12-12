@@ -1,0 +1,33 @@
+@import '@fontsource-variable/inter/index.css';
+
+:root {
+  color-scheme: dark;
+  --canvas: light-dark(#f8f9fb, #111216);
+  --surface: light-dark(#fff, #191a20);
+  --ink: light-dark(#191b24, #f5f5fa);
+  --muted: light-dark(#626779, #adb0c2);
+  --border: light-dark(#dfe1e9, #343641);
+  --accent: light-dark(#593bdd, #b4a6ff);
+  --on-accent: light-dark(white, #201452);
+  --tint: light-dark(#f0edff, #302850);
+  --danger: light-dark(#b42433, #ff909b);
+  --radius: 8px;
+  --gap: 16px;
+  font: 14px/1.5 'Inter Variable', sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+* { box-sizing: border-box }
+body, h1, h2, p { margin: 0 }
+h1 { font-size: 26px; letter-spacing: -.04em; font-weight: 650 }
+h2 { font-size: 17px; letter-spacing: -.02em }
+p { color: var(--muted) }
+a { color: inherit; text-decoration: none }
+button, input, select { font: inherit; color: inherit }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+
+form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: clamp(18px, 4vw, 32px) }
+form footer, form footer > div { display: flex; gap: 10px; flex-wrap: wrap }
+form footer { border-top: 1px solid var(--border); padding-top: 20px }
+form footer > div { margin-left: auto }

@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package artifacts.v1;
+
+// Persistence for the configuration UI while domain services are under development.
+service StorageService {
+  rpc ListDocuments(ListDocumentsRequest) returns (ListDocumentsResponse);
+  rpc WriteDocument(WriteDocumentRequest) returns (WriteDocumentResponse);
+  rpc PutBlob(PutBlobRequest) returns (PutBlobResponse);
+  rpc GetBlob(GetBlobRequest) returns (GetBlobResponse);
+}
+
+enum DocumentKind {
+  DOCUMENT_KIND_UNSPECIFIED = 0;
+  DOCUMENT_KIND_ARTIFACT = 1;
+  DOCUMENT_KIND_STORE = 2;
+  DOCUMENT_KIND_CONNECTION = 3;
+}
+
+message Document {
+  string id = 1;
+  uint32 revision = 2;
+  string json = 3;
+}
+message ListDocumentsRequest {
+  DocumentKind kind = 1;
+}
+message ListDocumentsResponse {
+  repeated Document documents = 1;
+}
+message WriteDocumentRequest {
+  DocumentKind kind = 1;
+  string id = 2;
+  uint32 expected_revision = 3;
+  // Omit to delete.
+  optional string json = 4;
+}
+message WriteDocumentResponse {
+  uint32 revision = 1;
+}
+message PutBlobRequest {
+  bytes data = 1;
+}
+message PutBlobResponse {
+  string sha256 = 1;
+}
+message GetBlobRequest {
+  string sha256 = 1;
+}
+message GetBlobResponse {
+  bytes data = 1;
+}

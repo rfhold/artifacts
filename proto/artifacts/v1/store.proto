@@ -1,0 +1,235 @@
+syntax = "proto3";
+
+package artifacts.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service StoreService {
+  rpc ListStores(ListStoresRequest) returns (ListStoresResponse);
+  rpc GetStore(GetStoreRequest) returns (GetStoreResponse);
+  rpc CreateStore(CreateStoreRequest) returns (CreateStoreResponse);
+  rpc UpdateStore(UpdateStoreRequest) returns (UpdateStoreResponse);
+  rpc DeleteStore(DeleteStoreRequest) returns (DeleteStoreResponse);
+  rpc GetRecord(GetRecordRequest) returns (GetRecordResponse);
+  rpc FindRecords(FindRecordsRequest) returns (FindRecordsResponse);
+  rpc ListRelatedRecords(ListRelatedRecordsRequest) returns (ListRelatedRecordsResponse);
+  rpc WriteBatch(WriteBatchRequest) returns (WriteBatchResponse);
+  rpc ListObjects(ListObjectsRequest) returns (ListObjectsResponse);
+  rpc ReadObject(ReadObjectRequest) returns (ReadObjectResponse);
+  rpc PutObject(PutObjectRequest) returns (PutObjectResponse);
+  rpc DeleteObject(DeleteObjectRequest) returns (DeleteObjectResponse);
+}
+
+message Store {
+  string id = 1;
+  string revision = 2;
+  StoreSpec spec = 3;
+}
+message StoreSpec {
+  string name = 1;
+  oneof kind {
+    RelationalStore relational = 2;
+    ObjectStore objects = 3;
+  }
+}
+message ObjectStore {}
+message RelationalStore {
+  repeated Collection collections = 1;
+  reserved 2;
+  reserved "relations";
+  repeated Relationship relationships = 3;
+}
+// The source field is the only stored relationship data. Its value is a
+// target record ID, or distinct IDs for one-to-many and many-to-many.
+// A target may have only one source for one-to-one and one-to-many.
+message Relationship {
+  string name = 1;
+  string from_collection = 2;
+  string from_field = 3;
+  string to_collection = 4;
+  Cardinality cardinality = 5;
+  // Defaults to "<from_collection>.<name>". Unique within the target collection.
+  optional string inverse = 6;
+}
+enum Cardinality {
+  CARDINALITY_UNSPECIFIED = 0;
+  CARDINALITY_ONE_TO_ONE = 1;
+  CARDINALITY_MANY_TO_ONE = 2;
+  CARDINALITY_ONE_TO_MANY = 3;
+  CARDINALITY_MANY_TO_MANY = 4;
+}
+message Collection {
+  string name = 1;
+  // JSON Schema for one record's fields, with an object root.
+  string schema_json = 2;
+  repeated string indexed_fields = 3;
+}
+message ListStoresRequest {
+  string cursor = 1;
+  uint32 limit = 2;
+}
+message ListStoresResponse {
+  repeated Store stores = 1;
+  string next_cursor = 2;
+}
+message GetStoreRequest {
+  string id = 1;
+}
+message GetStoreResponse {
+  Store store = 1;
+}
+message CreateStoreRequest {
+  StoreSpec spec = 1;
+}
+message CreateStoreResponse {
+  Store store = 1;
+}
+message UpdateStoreRequest {
+  string id = 1;
+  string expected_revision = 2;
+  // Reject kind changes and schema changes incompatible with existing data.
+  StoreSpec spec = 3;
+}
+message UpdateStoreResponse {
+  Store store = 1;
+}
+// Only empty stores can be removed.
+message DeleteStoreRequest {
+  string id = 1;
+  string expected_revision = 2;
+}
+message DeleteStoreResponse {}
+
+message RecordKey {
+  string collection = 1;
+  string id = 2;
+}
+message Record {
+  RecordKey key = 1;
+  string fields_json = 2;
+  string revision = 3;
+}
+message GetRecordRequest {
+  string store_id = 1;
+  RecordKey key = 2;
+}
+message GetRecordResponse {
+  Record record = 1;
+}
+message FindRecordsRequest {
+  string store_id = 1;
+  string collection = 2;
+  // All predicates must match. Sort ties are broken by record ID.
+  repeated Predicate filters = 3;
+  optional string sort_field = 4;
+  bool descending = 5;
+  string cursor = 6;
+  uint32 limit = 7;
+}
+message Predicate {
+  string field = 1;
+  Comparison comparison = 2;
+  string value_json = 3;
+}
+enum Comparison {
+  COMPARISON_UNSPECIFIED = 0;
+  COMPARISON_EQ = 1;
+  COMPARISON_NE = 2;
+  COMPARISON_LT = 3;
+  COMPARISON_LE = 4;
+  COMPARISON_GT = 5;
+  COMPARISON_GE = 6;
+}
+message FindRecordsResponse {
+  repeated Record records = 1;
+  string next_cursor = 2;
+}
+
+message ListRelatedRecordsRequest {
+  string store_id = 1;
+  RecordKey record = 2;
+  oneof direction {
+    string relationship = 3;
+    // Reverse traversal accepts the effective inverse name, including the default.
+    string inverse = 4;
+  }
+  string cursor = 5;
+  uint32 limit = 6;
+}
+message ListRelatedRecordsResponse {
+  repeated Record records = 1;
+  string next_cursor = 2;
+}
+
+// Ordered, atomic PostgreSQL transaction within one store.
+message WriteBatchRequest {
+  string store_id = 1;
+  repeated Mutation mutations = 2;
+}
+message Mutation {
+  reserved 3, 4;
+  reserved "link", "unlink";
+  oneof action {
+    PutRecord put = 1;
+    DeleteRecord delete = 2;
+  }
+}
+message PutRecord {
+  RecordKey key = 1;
+  string fields_json = 2;
+  // Absent creates only; present replaces the matching revision.
+  optional string expected_revision = 3;
+}
+message DeleteRecord {
+  RecordKey key = 1;
+  string expected_revision = 2;
+}
+message WriteBatchResponse {
+  // One result per put, in mutation order.
+  repeated Record written = 1;
+}
+
+message ObjectKey {
+  string store_id = 1;
+  string key = 2;
+}
+message ObjectInfo {
+  ObjectKey key = 1;
+  string content_type = 2;
+  uint64 size = 3;
+  string revision = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+message ListObjectsRequest {
+  string store_id = 1;
+  string prefix = 2;
+  string cursor = 3;
+  uint32 limit = 4;
+}
+message ListObjectsResponse {
+  repeated ObjectInfo objects = 1;
+  string next_cursor = 2;
+}
+message ReadObjectRequest {
+  ObjectKey key = 1;
+  optional string revision = 2;
+}
+message ReadObjectResponse {
+  ObjectInfo object = 1;
+  bytes data = 2;
+}
+message PutObjectRequest {
+  ObjectKey key = 1;
+  string content_type = 2;
+  bytes data = 3;
+  // Absent creates only; present replaces the matching revision.
+  optional string expected_revision = 4;
+}
+message PutObjectResponse {
+  ObjectInfo object = 1;
+}
+message DeleteObjectRequest {
+  ObjectKey key = 1;
+  string expected_revision = 2;
+}
+message DeleteObjectResponse {}

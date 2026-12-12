@@ -1,0 +1,54 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #17253c; background: #f2f5f9; font: 14px/1.55 system-ui, sans-serif }
+.wrap { width: min(95%, 1500px); margin: auto }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap }
+header { background: #111e35; color: #fff; padding: 16px 0 }
+h1, h2, h3 { margin: 0; letter-spacing: -.025em; font-size: 22px }
+h1 span, .live { color: #67e3bd }
+header label { display: flex; gap: 12px; align-items: center; margin: 0; max-width: 100%; color: #cfdaed }
+header select { background: #203354; color: #fff; border-color: #435577; margin: 0; min-width: 150px; width: auto; max-width: 56vw }
+nav { display: flex; overflow-x: auto; margin: 18px 0; gap: 5px }
+button, input, select, textarea { border: 1px solid #cad3e0; border-radius: 7px; padding: 9px 12px; background: white; font: inherit; color: inherit }
+button { cursor: pointer; font-weight: 600; font-size: 13px }
+button:hover:enabled { border-color: #4762a5; background: #ecf2ff; color: #203562 }
+button:disabled { opacity: .55; cursor: default }
+button.primary { background: #254cb0; color: #fff; border-color: #254cb0 }
+nav button, .items button { background: none; border-color: transparent; color: #485971 }
+nav button[aria-pressed=true] { background: #1f3352; color: white }
+.live { font-size: 10px; background: #065845; padding: 2px 5px; border-radius: 4px }
+.grid { display: grid; gap: 14px; grid-template-columns: 2fr 3fr; align-items: start; padding-bottom: 28px }
+.catalog { grid-template-columns: 24% 1fr 1.12fr }
+section, aside { min-width: 0; padding: 20px; background: white; border-radius: 12px; border: 1px solid #dce2eb; overflow-wrap: anywhere }
+aside { padding: 12px }
+.items, .output { max-height: 70vh; overflow: auto }
+.items button { width: 100%; display: block; text-align: left; padding: 10px; overflow-wrap: anywhere }
+.items button[aria-pressed=true] { background: #e7efff; color: #214397 }
+small, p { color: #56657d }
+small { font-size: 12px; font-weight: normal }
+.items small, label small { display: block }
+label { display: block; margin: 16px 0; font-weight: 600 }
+input, select, textarea { display: block; width: 100%; min-width: 0; margin: 6px 0; font-weight: normal }
+input[type=checkbox] { display: inline; width: auto; accent-color: #254cb0 }
+fieldset { margin: 0; padding: 0; min-width: 0; border: none }
+textarea { resize: vertical }
+textarea, code, pre, h3 { font: 13px/1.6 ui-monospace, monospace }
+details { border-top: 1px solid #dce2eb; margin: 14px 0 }
+summary { cursor: pointer; padding: 10px 0; font-weight: 600 }
+summary small { margin-right: 12px }
+pre { white-space: pre-wrap; margin-bottom: 0; background: #eef2fa; color: #203562; padding: 14px; border-radius: 6px }
+.output { background: #15233a; color: white }
+.output p, h3 { color: #adbfdb }
+h3 { margin: 18px 0 6px; color: #79e4c3 }
+.output pre { background: #0e192c; color: #dce6fa }
+.output button { background: transparent; border-color: #50617d }
+[role=alert], .failed { color: #ac2e27 }
+.output .failed { color: #ffaba4 }
+@media (max-width: 940px) {
+  .catalog { grid-template-columns: 34% 1fr }
+  .catalog .output { grid-column: 1 / -1 }
+}
+@media (max-width: 640px) {
+  .grid { grid-template-columns: 1fr }
+  .items { max-height: 24vh }
+  section { padding: 15px }
+}

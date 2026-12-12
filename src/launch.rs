@@ -1,0 +1,131 @@
+use crate::{OWNER, internal, rpc::*};
+use serde_json::Value;
+use sqlx::PgPool;
+use tonic::Status;
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub struct Lease<'a>(pub &'a PgPool, pub Option<&'a LaunchBinding>);
+
+impl Lease<'_> {
+    pub async fn check(self) -> Result<(), Status> {
+        if let Some(key) = self.1 {
+            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM launches WHERE owner_id=$1 AND id=$2::text::uuid AND expires_at>now())")
+                .bind(OWNER).bind(&key.launch_id).fetch_one(self.0).await.map_err(internal)?;
+            if !valid {
+                return Err(Status::unauthenticated("LAUNCH_EXPIRED"));
+            }
+        }
+        Ok(())
+    }
+    pub async fn run<T>(self, work: impl Future<Output = Result<T, Status>>) -> Result<T, Status> {
+        if self.1.is_none() {
+            return work.await;
+        }
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                result=&mut work=>return result,
+                _=tokio::time::sleep(std::time::Duration::from_secs(2))=>self.check().await?,
+            }
+        }
+    }
+}
+
+pub fn bindings(version: &Value) -> Result<Vec<Binding>, Status> {
+    let Some(rows) = version.get("bindings") else {
+        return Ok(vec![]);
+    };
+    let invalid = || Status::invalid_argument("Invalid or duplicate MCP binding");
+    let mut aliases = std::collections::HashSet::new();
+    rows.as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|row| {
+            let b: Binding = serde_json::from_value(row.clone()).map_err(|_| invalid())?;
+            if b.alias.is_empty()
+                || !b
+                    .alias
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+                || !aliases.insert(b.alias.clone())
+                || (b.connection_id != "artifacts" && Uuid::parse_str(&b.connection_id).is_err())
+                || b.operations
+                    .iter()
+                    .any(|v| *v == 0 || BridgeOperation::try_from(*v).is_err())
+                || b.resource_prefixes
+                    .iter()
+                    .chain(&b.tools)
+                    .any(|s| s.trim().is_empty())
+            {
+                return Err(invalid());
+            }
+            Ok(b)
+        })
+        .collect()
+}
+
+pub async fn open(
+    db: &PgPool,
+    req: LaunchArtifactRequest,
+) -> Result<LaunchArtifactResponse, Status> {
+    let version = req
+        .version_id
+        .map(|s| {
+            s.parse::<i32>()
+                .map_err(|_| Status::invalid_argument("Invalid version"))
+        })
+        .transpose()?;
+    sqlx::query("DELETE FROM launches WHERE expires_at<=now()")
+        .execute(db)
+        .await
+        .map_err(internal)?;
+    let mut tx = db.begin().await.map_err(internal)?;
+    let (build,origin_id,origin,snapshot):(Uuid,Uuid,String,Value)=sqlx::query_as(
+        "SELECT b.id,o.id,o.origin,d.body->'versions'->(b.version-1)
+         FROM documents d JOIN origins o ON d.origin_id=o.id JOIN builds b ON b.artifact_id=d.id
+         LEFT JOIN promotions p ON p.artifact_id=d.id
+         WHERE d.owner_id=$1 AND d.kind='artifact' AND d.id=$2::text::uuid AND b.status='succeeded' AND b.output IS NOT NULL
+          AND CASE WHEN $3::int IS NULL THEN b.id=p.active ELSE b.version=$3 END
+         ORDER BY b.created_at DESC LIMIT 1 FOR SHARE OF d,o")
+        .bind(OWNER).bind(req.id).bind(version).fetch_optional(&mut *tx).await.map_err(internal)?
+        .ok_or_else(||Status::failed_precondition("Assign an origin and build this version before launching."))?;
+    let mut bindings = bindings(&snapshot)?;
+    for b in &mut bindings {
+        b.connection_id.clear();
+        b.tools.clear();
+        b.resource_prefixes.clear();
+    }
+    let (launch_id,seconds):(String,i64)=sqlx::query_as("INSERT INTO launches(owner_id,build_id,origin_id) VALUES ($1,$2,$3) RETURNING id::text,floor(extract(epoch from expires_at))::bigint")
+        .bind(OWNER).bind(build).bind(origin_id).fetch_one(&mut *tx).await.map_err(internal)?;
+    tx.commit().await.map_err(internal)?;
+    Ok(LaunchArtifactResponse {
+        iframe_url: format!("{origin}/builds/{build}/"),
+        launch_id,
+        bindings,
+        build_id: build.to_string(),
+        expires_at: Some(prost_types::Timestamp { seconds, nanos: 0 }),
+    })
+}
+
+pub async fn close(db: &PgPool, id: String) -> Result<(), Status> {
+    sqlx::query("DELETE FROM launches WHERE owner_id=$1 AND id=$2::text::uuid")
+        .bind(OWNER)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(internal)?;
+    Ok(())
+}
+
+pub async fn resolve(db: &PgPool, key: &LaunchBinding) -> Result<Binding, Status> {
+    let snapshot:Value=sqlx::query_scalar("SELECT d.body->'versions'->(b.version-1) FROM launches l JOIN builds b ON b.id=l.build_id
+        JOIN documents d ON d.id=b.artifact_id AND d.origin_id=l.origin_id AND d.kind='artifact' AND d.owner_id=l.owner_id
+        WHERE l.owner_id=$1 AND l.id=$2::text::uuid AND l.expires_at>now()")
+        .bind(OWNER).bind(&key.launch_id).fetch_optional(db).await.map_err(internal)?
+        .ok_or_else(||Status::unauthenticated("LAUNCH_EXPIRED"))?;
+    bindings(&snapshot)?
+        .into_iter()
+        .find(|b| b.alias == key.alias)
+        .ok_or_else(|| Status::permission_denied("BINDING_DENIED"))
+}

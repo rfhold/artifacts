@@ -1,0 +1,201 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use ring::{
+    aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
+    agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral},
+    hmac::{HMAC_SHA256, Key, sign},
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey as Verifier},
+};
+use serde_json::json;
+
+// Independent single-block HKDF using HMAC, as on the receiving side of RFC 8291.
+fn expand(salt: &[u8], ikm: &[u8], info: &[u8]) -> Vec<u8> {
+    let prk = sign(&Key::new(HMAC_SHA256, salt), ikm);
+    sign(&Key::new(HMAC_SHA256, prk.as_ref()), &[info, &[1]].concat())
+        .as_ref()
+        .to_vec()
+}
+
+#[test]
+fn receiver_verifies_vapid_and_decrypts_notification() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("vapid");
+    let subject = "mailto:admin@example.org";
+    let sender = Sender::load(&path, subject.into())?;
+    assert_eq!(
+        sender.public_key(),
+        Sender::load(&path, subject.into())?.public_key()
+    );
+    let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+    let public = private.compute_public_key().unwrap();
+    let auth = [17; 16];
+    let mut value = json!({
+        "endpoint":"https://fcm.googleapis.com/wp/fixture",
+        "keys":{"p256dh":B64.encode(&public),"auth":B64.encode(auth)}
+    });
+    Subscription::validate(&value)?;
+    let sub = Subscription::parse(&value)?;
+    let payload = br#"{"title":"New todo","body":"Buy milk","url":"/todos/1"}"#;
+    let request = sender.request(&sub, payload)?;
+    assert_eq!(request.headers()["content-encoding"], "aes128gcm");
+    let header = request.headers()["authorization"].to_str()?;
+    let (jwt, key) = header
+        .strip_prefix("vapid t=")
+        .unwrap()
+        .split_once(", k=")
+        .unwrap();
+    assert_eq!(key, sender.public_key());
+    let (signed, signature) = jwt.rsplit_once('.').unwrap();
+    let verifier = Verifier::new(&ECDSA_P256_SHA256_FIXED, B64.decode(key)?);
+    verifier
+        .verify(signed.as_bytes(), &B64.decode(signature)?)
+        .unwrap();
+    let claims: Value = serde_json::from_slice(&B64.decode(signed.split_once('.').unwrap().1)?)?;
+    assert_eq!(claims["aud"], "https://fcm.googleapis.com");
+    assert_eq!(claims["sub"], subject);
+    let body = request.body().unwrap().as_bytes().unwrap();
+    assert_eq!(&body[16..21], &[0, 0, 16, 0, 65]);
+    let server = &body[21..86];
+    let shared = agree_ephemeral(private, &UnparsedPublicKey::new(&ECDH_P256, server), |k| {
+        k.to_vec()
+    })
+    .unwrap();
+    let ikm = expand(
+        &auth,
+        &shared,
+        &[b"WebPush: info\0".as_slice(), public.as_ref(), server].concat(),
+    );
+    let key = expand(&body[..16], &ikm, b"Content-Encoding: aes128gcm\0");
+    let iv = expand(&body[..16], &ikm, b"Content-Encoding: nonce\0");
+    let cipher = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &key[..16]).unwrap());
+    let open = |mut bytes: Vec<u8>| {
+        cipher
+            .open_in_place(
+                Nonce::try_assume_unique_for_key(&iv[..12]).unwrap(),
+                Aad::empty(),
+                &mut bytes,
+            )
+            .map(|p| p.to_vec())
+    };
+    let mut record = body[86..].to_vec();
+    assert_eq!(
+        open(record.clone()).unwrap(),
+        [payload.as_slice(), &[2]].concat()
+    );
+    record[0] ^= 1;
+    assert!(open(record).is_err());
+    assert!(sender.request(&sub, &[0; 3994]).is_err());
+    value["keys"]["p256dh"] = json!(B64.encode([4; 65]));
+    assert!(Subscription::validate(&value).is_err());
+    value["keys"]["p256dh"] = json!(B64.encode(public));
+    for bad in [
+        "http://fcm.googleapis.com/a",
+        "https://localhost/a",
+        "https://fcm.googleapis.com:444/a",
+        "https://fcm.googleapis.com.evil.test/a",
+        "https://user@web.push.apple.com/a",
+    ] {
+        value["endpoint"] = json!(bad);
+        assert!(Subscription::validate(&value).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn delivery_failures_are_bounded() {
+    for status in [None, Some(429), Some(503)] {
+        assert_eq!(outcome(status, 1), Outcome::Retry(5));
+        assert_eq!(outcome(status, 4), Outcome::Retry(625));
+        assert_eq!(outcome(status, 5), Outcome::Done("failed"));
+    }
+    for status in [404, 410] {
+        assert_eq!(outcome(Some(status), 1), Outcome::Done("stale"));
+    }
+    assert_eq!(outcome(Some(302), 1), Outcome::Done("failed"));
+    assert_eq!(outcome(Some(201), 1), Outcome::Done("sent"));
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh disposable local PostgreSQL database with pgmq installed"]
+async fn durable_queue() -> Result<()> {
+    let db = PgPool::connect(&env::var("PUSH_FIXTURE_DATABASE_URL")?).await?;
+    sqlx::raw_sql(
+        "CREATE EXTENSION pgmq;
+        CREATE TABLE installations(id uuid PRIMARY KEY);
+        CREATE TABLE notification_rules(installation_id uuid, id text, connection_id text,
+            definition jsonb, updated_at text default 'v1', PRIMARY KEY(installation_id,id));",
+    )
+    .execute(&db)
+    .await?;
+    sqlx::raw_sql(include_str!("../../migrations/0007_push.sql"))
+        .execute(&db)
+        .await?;
+    let dir = tempfile::tempdir()?;
+    let sender = Sender::load(&dir.path().join("vapid"), "mailto:admin@example.org".into())?;
+    let installation = Uuid::new_v4();
+    sqlx::query("INSERT INTO installations VALUES ($1)")
+        .bind(installation)
+        .execute(&db)
+        .await?;
+    sqlx::query("INSERT INTO notification_rules VALUES ($1,'rule','artifacts','{}')")
+        .bind(installation)
+        .execute(&db)
+        .await?;
+    let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+    register(&db, installation, json!({
+        "endpoint":"https://fcm.googleapis.com/wp/fixture",
+        "keys":{"p256dh":B64.encode(private.compute_public_key().unwrap()),"auth":B64.encode([7;16])}
+    })).await?;
+    let payload = json!({"title":"Hello"});
+    let allow = async |_: &PgPool, _: Uuid, _: &str| Ok(true);
+    for _ in 0..2 {
+        enqueue(&db, installation, "rule", "v1", "1", &payload).await?;
+    }
+    assert!(next(&db, &sender, allow, async |_| Some(503)).await?);
+    assert!(!next(&db, &sender, allow, async |_| unreachable!()).await?);
+    time::sleep(Duration::from_secs(6)).await;
+    assert!(next(&db, &sender, allow, async |_| Some(201)).await?);
+    enqueue(&db, installation, "rule", "v1", "1", &payload).await?;
+    enqueue(&db, installation, "rule", "obsolete", "discard", &payload).await?;
+    assert!(!next(&db, &sender, allow, async |_| unreachable!()).await?);
+    let row = sqlx::query_as::<_, (String, i32, bool)>(
+        "SELECT status,attempts,payload IS NULL FROM notification_deliveries",
+    )
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(row, ("sent".to_owned(), 2, true));
+    enqueue(&db, installation, "rule", "v1", "2", &payload).await?;
+    assert!(
+        next(
+            &db,
+            &sender,
+            async |_, _, _| Ok(false),
+            async |_| unreachable!()
+        )
+        .await?
+    );
+    enqueue(&db, installation, "rule", "v1", "3", &payload).await?;
+    assert!(
+        next(
+            &db,
+            &sender,
+            async |db: &PgPool, _, _| {
+                sqlx::query("UPDATE notification_rules SET updated_at='v2'")
+                    .execute(db)
+                    .await?;
+                Ok(true)
+            },
+            async |_| unreachable!("superseded rule")
+        )
+        .await?
+    );
+    enqueue(&db, installation, "rule", "v2", "4", &payload).await?;
+    assert!(next(&db, &sender, allow, async |_| Some(410)).await?);
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM push_subscriptions)")
+            .fetch_one(&db)
+            .await?
+    );
+    Ok(())
+}

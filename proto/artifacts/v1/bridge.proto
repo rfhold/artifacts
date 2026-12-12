@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package artifacts.v1;
+
+// MCP 2026-07-28. JSON strings preserve arbitrary content and large integers.
+service BridgeService {
+  rpc Pass(PassRequest) returns (PassResponse);
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+  rpc Discover(DiscoverRequest) returns (DiscoverResponse);
+  rpc ListTools(ListToolsRequest) returns (ListToolsResponse);
+  rpc CallTool(CallToolRequest) returns (CallToolResponse);
+  rpc ListResources(ListResourcesRequest) returns (ListResourcesResponse);
+  rpc ListResourceTemplates(ListResourceTemplatesRequest) returns (ListResourceTemplatesResponse);
+  rpc ReadResource(ReadResourceRequest) returns (ReadResourceResponse);
+  rpc Listen(ListenRequest) returns (stream ListenResponse);
+  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
+  rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse);
+}
+message PassRequest {
+  Target target = 1;
+  string method = 2;
+  string params_json = 3;
+}
+message PassResponse {
+  string result_json = 1;
+}
+message WatchRequest {
+  Target target = 1;
+  string method = 2;
+  string params_json = 3;
+}
+message WatchResponse {
+  string method = 1;
+  string params_json = 2;
+}
+
+message Target {
+  oneof route {
+    string connection_id = 1;
+    LaunchBinding binding = 2;
+  }
+}
+message LaunchBinding {
+  string launch_id = 1;
+  string alias = 2;
+}
+
+message DiscoverRequest {
+  Target target = 1;
+}
+message DiscoverResponse {
+  string result_json = 1;
+}
+message ListToolsRequest {
+  Target target = 1;
+  string cursor = 2;
+}
+message ListToolsResponse {
+  repeated string tools_json = 1;
+  string next_cursor = 2;
+}
+message CallToolRequest {
+  Target target = 1;
+  string name = 2;
+  optional string arguments_json = 3;
+}
+message CallToolResponse {
+  // Preserve isError and structuredContent; a tool failure is a valid result.
+  string result_json = 1;
+}
+message ListResourcesRequest {
+  Target target = 1;
+  string cursor = 2;
+}
+message ListResourcesResponse {
+  repeated string resources_json = 1;
+  string next_cursor = 2;
+}
+message ListResourceTemplatesRequest {
+  Target target = 1;
+  string cursor = 2;
+}
+message ListResourceTemplatesResponse {
+  repeated string templates_json = 1;
+  string next_cursor = 2;
+}
+message ReadResourceRequest {
+  Target target = 1;
+  string uri = 2;
+}
+message ReadResourceResponse {
+  string result_json = 1;
+}
+
+// subscriptions/listen. The active notification acknowledges accepted filters.
+message ListenRequest {
+  Target target = 1;
+  bool tools_list_changed = 2;
+  bool resources_list_changed = 3;
+  repeated string resource_uris = 4;
+}
+message ListenResponse {
+  string method = 1;
+  string params_json = 2;
+}
+
+message ListEventsRequest {
+  Target target = 1;
+  string cursor = 2;
+}
+message ListEventsResponse {
+  repeated string events_json = 1;
+  string next_cursor = 2;
+}
+message StreamEventsRequest {
+  Target target = 1;
+  string name = 2;
+  optional string arguments_json = 3;
+  oneof resume {
+    string cursor = 4;
+    // Explicit JSON null, distinct from an omitted cursor.
+    NullCursor null_cursor = 5;
+  }
+  optional uint64 max_age_ms = 6;
+}
+message NullCursor {}
+message StreamEventsResponse {
+  // Forward active, event, heartbeat, error and terminated including cursor/truncated.
+  string method = 1;
+  string params_json = 2;
+}

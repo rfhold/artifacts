@@ -1,0 +1,278 @@
+mod transport;
+
+use crate::{bridge::Messages, oauth::Service};
+use futures::StreamExt;
+use rmcp::model::{
+    ClientCapabilities, Implementation, InitializeRequestParams, ProtocolVersion,
+    SubscriptionFilter,
+};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tonic::{Code, Status};
+use transport::Peer;
+use uuid::Uuid;
+
+fn identity() -> Implementation {
+    Implementation::new("artifacts", env!("CARGO_PKG_VERSION"))
+}
+
+fn invalid() -> Status {
+    Status::data_loss("Invalid MCP response")
+}
+
+fn legacy() -> Status {
+    Status::unimplemented("Server does not support discovery")
+}
+
+fn closed() -> Status {
+    Status::unavailable("MCP stream ended without a response")
+}
+
+fn result(mut message: Value, id: &str, discover: bool) -> Result<Value, Status> {
+    if let Some(code) = message["error"]["code"].as_i64() {
+        if discover
+            && (message["id"] == id || message["id"].is_null())
+            && matches!(code, -32601 | -32600 | -32000 | -32002)
+        {
+            return Err(legacy());
+        }
+        if message["id"] != id {
+            return Err(invalid());
+        }
+        let status = match code {
+            -32601 => Code::Unimplemented,
+            -32602 | -32600 => Code::InvalidArgument,
+            -32002 => Code::NotFound,
+            _ => Code::FailedPrecondition,
+        };
+        return Err(Status::new(status, format!("MCP request failed ({code})")));
+    }
+    if message["id"] != id || message.get("result").is_none() {
+        return Err(invalid());
+    }
+    Ok(message["result"].take())
+}
+
+async fn timed<T>(
+    seconds: u64,
+    task: impl Future<Output = Result<T, Status>>,
+) -> Result<T, Status> {
+    tokio::time::timeout(Duration::from_secs(seconds), task)
+        .await
+        .map_err(|_| Status::deadline_exceeded("MCP request timed out"))?
+}
+
+impl Peer {
+    async fn unary(&mut self, method: &str, params: Value) -> Result<Value, Status> {
+        let id = Uuid::new_v4().to_string();
+        let mut messages = self.start(method, params, &id).await?;
+        while let Some(message) = messages.next().await {
+            let message = message?;
+            if message.get("method").is_none() {
+                return result(message, &id, method == "server/discover");
+            }
+        }
+        Err(closed())
+    }
+
+    // Negotiate before dispatch. Never replay a user request after a failed POST.
+    async fn discover(&mut self, params: Value) -> Result<Value, Status> {
+        match self.unary("server/discover", params).await {
+            Err(status) if status.code() == Code::Unimplemented => (),
+            Ok(info) => {
+                if !info["capabilities"].is_object() {
+                    return Err(invalid());
+                }
+                if let Some(versions) = info["supportedVersions"].as_array()
+                    && !versions
+                        .iter()
+                        .any(|v| v == ProtocolVersion::V_2026_07_28.as_str())
+                {
+                    return Err(Status::failed_precondition("Unsupported MCP version"));
+                }
+                return Ok(info);
+            }
+            Err(status) => return Err(status),
+        }
+        self.version = None;
+        let init = InitializeRequestParams::new(ClientCapabilities::default(), identity())
+            .with_protocol_version(ProtocolVersion::V_2025_11_25);
+        let mut info = self.unary("initialize", json!(init)).await?;
+        let version = match info["protocolVersion"].as_str() {
+            Some("2025-11-25") => ProtocolVersion::V_2025_11_25,
+            Some("2025-06-18") => ProtocolVersion::V_2025_06_18,
+            Some("2025-03-26") => ProtocolVersion::V_2025_03_26,
+            Some("2024-11-05") => ProtocolVersion::V_2024_11_05,
+            _ => {
+                return Err(Status::failed_precondition(
+                    "Unsupported legacy MCP version",
+                ));
+            }
+        };
+        info["supportedVersions"] = json!([version]);
+        self.version = Some(version);
+        self.initialized().await?;
+        Ok(info)
+    }
+}
+
+pub async fn call(
+    oauth: &Service,
+    id: &str,
+    method: &str,
+    params: Value,
+    lease: crate::launch::Lease<'_>,
+) -> Result<Value, Status> {
+    if !matches!(
+        method,
+        "server/discover"
+            | "tools/list"
+            | "tools/call"
+            | "resources/list"
+            | "resources/templates/list"
+            | "resources/read"
+            | "prompts/list"
+            | "prompts/get"
+            | "completion/complete"
+            | "ping"
+            | "events/list"
+    ) {
+        return Err(Status::unimplemented("Unknown MCP operation"));
+    }
+    let mut peer = Peer::new(oauth, id).await?;
+    if method == "server/discover" {
+        return timed(15, peer.discover(params)).await;
+    }
+    timed(15, peer.discover(json!({}))).await?;
+    lease.check().await?;
+    timed(120, peer.unary(method, params)).await
+}
+
+fn accepts(filter: &SubscriptionFilter, method: &str, params: &Value) -> bool {
+    match method {
+        "notifications/subscriptions/acknowledged" | "notifications/subscriptions/active" => true,
+        "notifications/tools/list_changed" => filter.tools_list_changed == Some(true),
+        "notifications/prompts/list_changed" => filter.prompts_list_changed == Some(true),
+        "notifications/resources/list_changed" => filter.resources_list_changed == Some(true),
+        "notifications/resources/updated" => filter
+            .resource_subscriptions
+            .as_ref()
+            .is_some_and(|uris| uris.iter().any(|uri| params["uri"] == uri.as_str())),
+        _ => false,
+    }
+}
+
+async fn legacy_listen(
+    peer: &mut Peer,
+    filter: &mut SubscriptionFilter,
+    info: &Value,
+    lease: crate::launch::Lease<'_>,
+) -> Result<transport::Frames, Status> {
+    let capabilities = &info["capabilities"];
+    let mut available = SubscriptionFilter::new();
+    available.tools_list_changed = capabilities["tools"]["listChanged"].as_bool();
+    available.resources_list_changed = capabilities["resources"]["listChanged"].as_bool();
+    available.prompts_list_changed = capabilities["prompts"]["listChanged"].as_bool();
+    if capabilities["resources"]["subscribe"] == true {
+        available.resource_subscriptions = filter.resource_subscriptions.clone();
+    }
+    *filter = filter.intersection(&available);
+    let frames = peer.listen().await?;
+    for uri in filter.resource_subscriptions.iter().flatten() {
+        lease.check().await?;
+        peer.unary("resources/subscribe", json!({"uri":uri}))
+            .await?;
+    }
+    Ok(frames)
+}
+
+pub async fn stream(
+    oauth: &Service,
+    id: &str,
+    method: &str,
+    params: Value,
+    lease: crate::launch::Lease<'_>,
+) -> Result<Messages, Status> {
+    let mut filter: Option<SubscriptionFilter> = match method {
+        "subscriptions/listen" => Some(
+            serde_json::from_value(params["notifications"].clone())
+                .map_err(|_| Status::invalid_argument("Invalid subscription filter"))?,
+        ),
+        "events/stream" => None,
+        _ => return Err(Status::unimplemented("Unknown MCP stream")),
+    };
+    let mut peer = Peer::new(oauth, id).await?;
+    let info = timed(15, peer.discover(json!({}))).await?;
+    lease.check().await?;
+    let id = Uuid::new_v4().to_string();
+    let mut cancellation = None;
+    let mut acknowledged = None;
+    let mut frames = if !peer.modern()
+        && let Some(filter) = filter.as_mut()
+    {
+        let frames = timed(20, legacy_listen(&mut peer, filter, &info, lease)).await?;
+        acknowledged = Some(json!({"notifications":filter}).to_string());
+        frames
+    } else {
+        cancellation = Some(peer.cancellation(&id)?);
+        timed(20, peer.start(method, params, &id)).await?
+    };
+    Ok(Box::pin(async_stream::try_stream! {
+        let _session = peer;
+        if let Some(params)=acknowledged {
+            yield ("notifications/subscriptions/acknowledged".into(),params);
+        }
+        while let Some(frame) = frames.next().await {
+            let message = frame?;
+            let Some(method) = message["method"].as_str() else {
+                if let Some(cleanup) = &mut cancellation { cleanup.0 = None; }
+                result(message,&id,false)?;
+                return;
+            };
+            if message.get("id").is_some() { continue; }
+            let params = &message["params"];
+            if let Some(origin) = params["_meta"].get("io.modelcontextprotocol/subscriptionId")
+                && origin != &id { Err(invalid())?; }
+            if let Some(filter) = &filter {
+                if !accepts(filter,method,params) { continue; }
+            } else if !method.starts_with("notifications/events/") { continue; }
+            let terminated = method=="notifications/events/terminated";
+            if terminated { drop(cancellation.take()); }
+            yield (method.into(),params.to_string());
+            if terminated { return; }
+        }
+        Err(closed())?;
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_failures_are_results_and_protocol_errors_are_redacted() {
+        let value = json!({"isError":true,"structuredContent":[false, null],"future":1});
+        assert_eq!(
+            result(json!({"id":"r","result":value}), "r", false).unwrap(),
+            value
+        );
+        let error = json!({"id":"r","error":{"code":-32602,"message":"sensitive"}});
+        let status = result(error, "r", false).unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert!(!status.message().contains("sensitive"));
+    }
+
+    #[test]
+    fn only_requested_resources_reach_listener() {
+        let filter =
+            serde_json::from_value(json!({"resourceSubscriptions":["file:///a"]})).unwrap();
+        let method = "notifications/resources/updated";
+        assert!(accepts(&filter, method, &json!({"uri":"file:///a"})));
+        assert!(!accepts(&filter, method, &json!({"uri":"file:///b"})));
+        assert!(!accepts(
+            &filter,
+            "notifications/tools/list_changed",
+            &json!({})
+        ));
+    }
+}

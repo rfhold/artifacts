@@ -1,0 +1,12 @@
+.git
+.env
+target
+web/node_modules
+web/dist
+web/storybook-static
+shells/*/node_modules
+shells/*/dist
+.oauth.key
+.vapid.key
+infra
+.tekton

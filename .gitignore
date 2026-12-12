@@ -1,0 +1,6 @@
+/target/
+.env
+/shells/*/node_modules/
+/shells/*/dist/
+/.oauth.key
+.vapid.key

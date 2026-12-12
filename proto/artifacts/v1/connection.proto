@@ -1,0 +1,110 @@
+syntax = "proto3";
+
+package artifacts.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service ConnectionService {
+  rpc ListConnections(ListConnectionsRequest) returns (ListConnectionsResponse);
+  rpc GetConnection(GetConnectionRequest) returns (GetConnectionResponse);
+  rpc CreateConnection(CreateConnectionRequest) returns (CreateConnectionResponse);
+  rpc UpdateConnection(UpdateConnectionRequest) returns (UpdateConnectionResponse);
+  rpc DeleteConnection(DeleteConnectionRequest) returns (DeleteConnectionResponse);
+  rpc StartOAuth(StartOAuthRequest) returns (StartOAuthResponse);
+  rpc GetOAuthFlow(GetOAuthFlowRequest) returns (GetOAuthFlowResponse);
+  rpc DisconnectOAuth(DisconnectOAuthRequest) returns (DisconnectOAuthResponse);
+  rpc TestConnection(TestConnectionRequest) returns (TestConnectionResponse);
+}
+
+message RemoteServer {
+  string display_name = 1;
+  string endpoint = 2;
+  AuthMode auth = 3;
+  repeated string requested_scopes = 4;
+}
+
+enum AuthMode {
+  AUTH_MODE_UNSPECIFIED = 0;
+  AUTH_MODE_NONE = 1;
+  AUTH_MODE_OAUTH_DCR = 2;
+}
+
+message Connection {
+  string id = 1;
+  oneof target {
+    RemoteServer remote = 2;
+    BuiltinServer builtin = 3;
+  }
+  bool authorized = 4;
+  repeated string granted_scopes = 5;
+}
+message BuiltinServer {
+  string display_name = 1;
+}
+
+message ListConnectionsRequest {
+  string cursor = 1;
+  uint32 limit = 2;
+}
+message ListConnectionsResponse {
+  repeated Connection connections = 1;
+  string next_cursor = 2;
+}
+message GetConnectionRequest {
+  string id = 1;
+}
+message GetConnectionResponse {
+  Connection connection = 1;
+}
+message CreateConnectionRequest {
+  RemoteServer remote = 1;
+}
+message CreateConnectionResponse {
+  Connection connection = 1;
+}
+message UpdateConnectionRequest {
+  string id = 1;
+  // Changes to endpoint, auth or scopes invalidate outstanding flows and grants.
+  RemoteServer remote = 2;
+}
+message UpdateConnectionResponse {
+  Connection connection = 1;
+}
+message DeleteConnectionRequest {
+  string id = 1;
+}
+message DeleteConnectionResponse {}
+
+// The Rust callback handler completes the exchange. Clients only poll status.
+message StartOAuthRequest {
+  string connection_id = 1;
+}
+message StartOAuthResponse {
+  string flow_id = 1;
+  string authorization_url = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+message GetOAuthFlowRequest {
+  string flow_id = 1;
+}
+message GetOAuthFlowResponse {
+  AuthorizationStatus status = 1;
+  optional string error_message = 2;
+}
+enum AuthorizationStatus {
+  AUTHORIZATION_STATUS_UNSPECIFIED = 0;
+  AUTHORIZATION_STATUS_PENDING = 1;
+  AUTHORIZATION_STATUS_AUTHORIZED = 2;
+  AUTHORIZATION_STATUS_FAILED = 3;
+  AUTHORIZATION_STATUS_EXPIRED = 4;
+}
+message DisconnectOAuthRequest {
+  string connection_id = 1;
+}
+message DisconnectOAuthResponse {}
+message TestConnectionRequest {
+  string connection_id = 1;
+}
+message TestConnectionResponse {
+  string server_name = 1;
+}

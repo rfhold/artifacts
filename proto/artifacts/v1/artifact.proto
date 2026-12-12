@@ -1,0 +1,182 @@
+syntax = "proto3";
+
+package artifacts.v1;
+
+import "artifacts/v1/build.proto";
+import "google/protobuf/timestamp.proto";
+
+service ArtifactService {
+  rpc PairBrowser(PairBrowserRequest) returns (PairBrowserResponse);
+  rpc RevokeBrowsers(RevokeBrowsersRequest) returns (RevokeBrowsersResponse);
+  rpc ListShells(ListShellsRequest) returns (ListShellsResponse);
+  rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
+  rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
+  rpc ListArtifactVersions(ListArtifactVersionsRequest) returns (ListArtifactVersionsResponse);
+  rpc PromoteArtifactVersion(PromoteArtifactVersionRequest) returns (PromoteArtifactVersionResponse);
+  rpc CreateArtifact(CreateArtifactRequest) returns (CreateArtifactResponse);
+  rpc UpdateArtifact(UpdateArtifactRequest) returns (UpdateArtifactResponse);
+  rpc DeleteArtifact(DeleteArtifactRequest) returns (DeleteArtifactResponse);
+  rpc LaunchArtifact(LaunchArtifactRequest) returns (LaunchArtifactResponse);
+  rpc CloseLaunch(CloseLaunchRequest) returns (CloseLaunchResponse);
+}
+message PairBrowserRequest {
+  string id = 1;
+}
+message PairBrowserResponse {
+  string origin = 1;
+  string code = 2;
+}
+message RevokeBrowsersRequest {
+  string id = 1;
+}
+message RevokeBrowsersResponse {}
+
+// Immutable SPA release shipped by this repository.
+message Shell {
+  string id = 1;
+  string display_name = 2;
+  string bridge_version = 3;
+  repeated string entry_extensions = 4;
+  string default_entry = 5;
+  string starter_source = 6;
+}
+
+message ListShellsRequest {}
+message ListShellsResponse {
+  repeated Shell shells = 1;
+}
+
+message Artifact {
+  string id = 1;
+  string title = 2;
+  string shell_id = 3;
+  // Concurrency token changes on save and promotion.
+  string revision = 4;
+  google.protobuf.Timestamp updated_at = 5;
+  string latest_version_id = 6;
+  optional string promoted_version_id = 7;
+}
+
+message ArtifactVersion {
+  string id = 1;
+  uint64 number = 2;
+  google.protobuf.Timestamp created_at = 3;
+}
+
+message ListArtifactVersionsRequest {
+  string id = 1;
+  string cursor = 2;
+  uint32 limit = 3;
+}
+message ListArtifactVersionsResponse {
+  repeated ArtifactVersion versions = 1;
+  string next_cursor = 2;
+}
+
+// Select an existing snapshot for default launches without creating a version.
+message PromoteArtifactVersionRequest {
+  string id = 1;
+  string version_id = 2;
+  string expected_revision = 3;
+}
+message PromoteArtifactVersionResponse {
+  Artifact artifact = 1;
+  Build build = 2;
+}
+
+message ArtifactSpec {
+  string title = 1;
+  string shell_id = 2;
+  string entry_path = 3;
+  // Relative paths to source files and assets, including entry_path.
+  map<string, bytes> files = 4;
+  repeated Binding bindings = 5;
+}
+
+// The artifact sees alias only. An empty operation list grants nothing.
+message Binding {
+  string alias = 1;
+  string connection_id = 2;
+  repeated BridgeOperation operations = 3;
+  repeated string tools = 4;
+  repeated string resource_prefixes = 5;
+}
+
+enum BridgeOperation {
+  BRIDGE_OPERATION_UNSPECIFIED = 0;
+  BRIDGE_OPERATION_DISCOVER = 1;
+  BRIDGE_OPERATION_LIST_TOOLS = 2;
+  BRIDGE_OPERATION_CALL_TOOL = 3;
+  BRIDGE_OPERATION_LIST_RESOURCES = 4;
+  BRIDGE_OPERATION_LIST_RESOURCE_TEMPLATES = 5;
+  BRIDGE_OPERATION_READ_RESOURCE = 6;
+  BRIDGE_OPERATION_LISTEN = 7;
+  BRIDGE_OPERATION_LIST_EVENTS = 8;
+  BRIDGE_OPERATION_STREAM_EVENTS = 9;
+  BRIDGE_OPERATION_LIST_PROMPTS = 10;
+  BRIDGE_OPERATION_GET_PROMPT = 11;
+  BRIDGE_OPERATION_COMPLETE = 12;
+  BRIDGE_OPERATION_PING = 13;
+}
+
+message ListArtifactsRequest {
+  string cursor = 1;
+  uint32 limit = 2;
+}
+message ListArtifactsResponse {
+  repeated Artifact artifacts = 1;
+  string next_cursor = 2;
+}
+
+message GetArtifactRequest {
+  string id = 1;
+  // Defaults to the latest saved version for editing.
+  optional string version_id = 2;
+}
+message GetArtifactResponse {
+  Artifact artifact = 1;
+  ArtifactSpec spec = 2;
+  ArtifactVersion version = 3;
+}
+
+message CreateArtifactRequest {
+  ArtifactSpec spec = 1;
+}
+message CreateArtifactResponse {
+  Artifact artifact = 1;
+}
+
+// Append an immutable snapshot without changing the promoted version.
+message UpdateArtifactRequest {
+  string id = 1;
+  string expected_revision = 2;
+  ArtifactSpec spec = 3;
+}
+message UpdateArtifactResponse {
+  Artifact artifact = 1;
+}
+
+message DeleteArtifactRequest {
+  string id = 1;
+  string expected_revision = 2;
+}
+message DeleteArtifactResponse {}
+
+message LaunchArtifactRequest {
+  string id = 1;
+  // Omit to launch the promoted version; fails if none is promoted.
+  optional string version_id = 2;
+}
+message LaunchArtifactResponse {
+  string iframe_url = 1;
+  // Host-only handle, bound to the version and its bindings.
+  string launch_id = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  repeated Binding bindings = 4;
+  string build_id = 5;
+}
+
+message CloseLaunchRequest {
+  string launch_id = 1;
+}
+message CloseLaunchResponse {}

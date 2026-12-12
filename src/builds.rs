@@ -1,0 +1,444 @@
+use std::time::Duration;
+
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgRow};
+use tonic::{Request, Response, Status, codegen::BoxStream};
+use uuid::Uuid;
+
+use crate::{
+    OWNER, internal,
+    rpc::{build_service_server::BuildService, *},
+};
+
+pub struct Service(pub PgPool);
+
+fn uuid(id: &str) -> Result<Uuid, Status> {
+    Uuid::parse_str(id).map_err(|_| Status::invalid_argument("Invalid UUID"))
+}
+
+const BUILD: &str = "SELECT id::text, artifact_id::text, version, shell_id, digest, status,
+    attempt, cached, error,
+    to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+    coalesce(to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'') AS started_at,
+    coalesce(to_char(finished_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),'') AS finished_at
+    FROM builds";
+
+fn build(row: PgRow) -> Build {
+    Build {
+        id: row.get("id"),
+        artifact_id: row.get("artifact_id"),
+        version: row.get("version"),
+        shell_id: row.get("shell_id"),
+        digest: row.get("digest"),
+        status: row.get("status"),
+        attempt: row.get("attempt"),
+        cached: row.get("cached"),
+        created_at: row.get("created_at"),
+        started_at: row.get("started_at"),
+        finished_at: row.get("finished_at"),
+        error: row.get("error"),
+    }
+}
+
+async fn get(db: &mut PgConnection, id: Uuid) -> Result<Build, Status> {
+    sqlx::query(&format!("{BUILD} WHERE id=$1"))
+        .bind(id)
+        .map(build)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| Status::not_found("Build not found"))
+}
+
+pub async fn promote(
+    db: &PgPool,
+    id: &str,
+    version: i32,
+    expected_revision: i32,
+) -> Result<Build, Status> {
+    request(db, id, version, false, Some(expected_revision)).await
+}
+
+async fn request(
+    db: &PgPool,
+    id: &str,
+    version: i32,
+    force: bool,
+    revision: Option<i32>,
+) -> Result<Build, Status> {
+    let artifact = uuid(id)?;
+    if version < 1 {
+        return Err(Status::invalid_argument("Version must be positive"));
+    }
+    let mut tx = db.begin().await.map_err(internal)?;
+    // Serialize even the first request. Like worker completion, lock build before document.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(artifact.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM builds WHERE artifact_id=$1 AND version=$2
+         AND status IN ('queued','running') FOR UPDATE",
+    )
+    .bind(artifact)
+    .bind(version)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    let current: i32 = sqlx::query_scalar(
+        "SELECT revision FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2 FOR UPDATE",
+    )
+    .bind(OWNER)
+    .bind(artifact)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| Status::not_found("Artifact not found"))?;
+    if revision.is_some_and(|r| r != current) {
+        return Err(Status::aborted(
+            "Changed elsewhere. Reload before promoting.",
+        ));
+    }
+    let build_id = match existing {
+        Some(id) => id,
+        None => {
+            let graph = crate::graph::resolve(&mut tx, &artifact.to_string(), version)
+                .await
+                .map_err(|e| {
+                    if e.is::<sqlx::Error>() {
+                        internal(e)
+                    } else {
+                        Status::failed_precondition(e.to_string())
+                    }
+                })?;
+            let cached: Option<String> = if force {
+                None
+            } else {
+                sqlx::query_scalar(
+                    "SELECT output FROM builds WHERE digest=$1 AND status='succeeded'
+                     AND output IS NOT NULL ORDER BY finished_at DESC LIMIT 1",
+                )
+                .bind(&graph.digest)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(internal)?
+            };
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO builds (artifact_id, version, shell_id, digest, output, cached, status, finished_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6 THEN 'succeeded' ELSE 'queued' END,
+                         CASE WHEN $6 THEN now() END) RETURNING id"
+            ).bind(artifact).bind(version).bind(graph.shell_id).bind(graph.digest)
+                .bind(&cached).bind(cached.is_some()).fetch_one(&mut *tx).await.map_err(internal)?;
+            if cached.is_none() {
+                sqlx::query("SELECT pgmq.send('builds',jsonb_build_object('build_id',$1::text))")
+                    .bind(id.to_string())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+            } else {
+                sqlx::query("INSERT INTO build_logs(build_id,attempt,stream,content)
+                    VALUES ($1,0,'system','Cache hit. Reused a completed bundle without running the compiler.')")
+                    .bind(id).execute(&mut *tx).await.map_err(internal)?;
+            }
+            id
+        }
+    };
+    let result = get(&mut tx, build_id).await?;
+    if revision.is_some() {
+        sqlx::query(
+            "INSERT INTO promotions (artifact_id,pending) VALUES ($1,$2)
+             ON CONFLICT (artifact_id) DO UPDATE SET pending=excluded.pending",
+        )
+        .bind(artifact)
+        .bind(build_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if result.status == "succeeded" {
+            activate(&mut tx, &result.id).await.map_err(internal)?;
+        }
+    }
+    tx.commit().await.map_err(internal)?;
+    Ok(result)
+}
+
+pub async fn activate(
+    tx: &mut Transaction<'_, Postgres>,
+    build_id: &str,
+) -> Result<(), sqlx::Error> {
+    let target: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT d.id,b.version FROM builds b JOIN documents d ON d.id=b.artifact_id
+         WHERE b.id=$1::text::uuid AND b.status='succeeded' AND d.owner_id=$2 AND d.kind='artifact'
+         FOR UPDATE OF d",
+    )
+    .bind(build_id)
+    .bind(OWNER)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((id, version)) = target {
+        sqlx::query(
+            "WITH activated AS (
+                UPDATE promotions SET active=pending, pending=NULL
+                WHERE artifact_id=$1 AND pending=$2::text::uuid RETURNING artifact_id
+             )
+             UPDATE documents SET body=jsonb_set(body,'{promoted}',to_jsonb($3::int)),
+                    revision=revision+1, updated_at=now()
+             FROM activated WHERE id=activated.artifact_id AND owner_id=$4 AND kind='artifact'",
+        )
+        .bind(id)
+        .bind(build_id)
+        .bind(version)
+        .bind(OWNER)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+fn normalize_origin(value: &str) -> Result<String, Status> {
+    let invalid = || Status::invalid_argument("Expected an HTTP or HTTPS origin without a path");
+    let value = value.trim();
+    let (_, authority) = value.split_once("://").ok_or_else(invalid)?;
+    if authority.trim_end_matches('/').is_empty()
+        || authority
+            .strip_suffix('/')
+            .unwrap_or(authority)
+            .contains(['/', '\\', '@', '?', '#', '*'])
+        || value.chars().any(char::is_whitespace)
+    {
+        return Err(invalid());
+    }
+    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url
+            .host_str()
+            .is_none_or(|host| host.contains('*') || host.starts_with(crate::pwa::prefix()))
+    {
+        return Err(invalid());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+const ORIGIN: &str = "SELECT o.id::text, o.origin, coalesce(d.id::text,'') AS artifact_id
+    FROM origins o LEFT JOIN documents d ON d.origin_id=o.id AND d.kind='artifact' AND d.owner_id=$1";
+
+fn origin(row: PgRow) -> Origin {
+    let origin: String = row.get("origin");
+    Origin {
+        id: row.get("id"),
+        install_origin: origin.replacen("://", &format!("://{}", crate::pwa::prefix()), 1),
+        origin,
+        artifact_id: row.get("artifact_id"),
+    }
+}
+
+#[tonic::async_trait]
+impl BuildService for Service {
+    async fn request_build(
+        &self,
+        req: Request<RequestBuildRequest>,
+    ) -> Result<Response<RequestBuildResponse>, Status> {
+        let req = req.into_inner();
+        let build = request(&self.0, &req.artifact_id, req.version, req.force, None).await?;
+        Ok(Response::new(RequestBuildResponse { build: Some(build) }))
+    }
+
+    async fn get_build(
+        &self,
+        req: Request<GetBuildRequest>,
+    ) -> Result<Response<GetBuildResponse>, Status> {
+        let id = uuid(&req.into_inner().id)?;
+        let build = get(&mut *self.0.acquire().await.map_err(internal)?, id).await?;
+        Ok(Response::new(GetBuildResponse { build: Some(build) }))
+    }
+
+    async fn list_builds(
+        &self,
+        req: Request<ListBuildsRequest>,
+    ) -> Result<Response<ListBuildsResponse>, Status> {
+        let req = req.into_inner();
+        let artifact = uuid(&req.artifact_id)?;
+        let cursor = (!req.cursor.is_empty())
+            .then(|| uuid(&req.cursor))
+            .transpose()?;
+        let mut tx = self.0.begin().await.map_err(internal)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let mut builds = sqlx::query(&format!(
+            "{BUILD} WHERE artifact_id=$1 AND ($2::uuid IS NULL OR (created_at,id) <
+                (SELECT created_at,id FROM builds WHERE artifact_id=$1 AND id=$2))
+             ORDER BY builds.created_at DESC, builds.id DESC LIMIT 51"
+        ))
+        .bind(artifact)
+        .bind(cursor)
+        .map(build)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let next_cursor = if builds.len() > 50 {
+            builds.pop();
+            builds[49].id.clone()
+        } else {
+            String::new()
+        };
+        let (active_id, pending_id) = sqlx::query_as(
+            "SELECT coalesce(active::text,''), coalesce(pending::text,'') FROM promotions WHERE artifact_id=$1"
+        ).bind(artifact).fetch_optional(&mut *tx).await.map_err(internal)?.unwrap_or_default();
+        tx.commit().await.map_err(internal)?;
+        Ok(Response::new(ListBuildsResponse {
+            builds,
+            active_id,
+            pending_id,
+            next_cursor,
+        }))
+    }
+
+    async fn get_build_logs(
+        &self,
+        req: Request<GetBuildLogsRequest>,
+    ) -> Result<Response<GetBuildLogsResponse>, Status> {
+        let req = req.into_inner();
+        let mut logs = sqlx::query(
+            "SELECT seq, attempt, stream, content,
+             to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at
+             FROM build_logs WHERE build_id=$1 AND seq>$2 ORDER BY seq LIMIT 101"
+        ).bind(uuid(&req.id)?).bind(req.after).map(|row: PgRow| BuildLog {
+            seq: row.get("seq"), attempt: row.get("attempt"), stream: row.get("stream"),
+            content: row.get("content"), created_at: row.get("created_at")
+        }).fetch_all(&self.0).await.map_err(internal)?;
+        let more = logs.len() > 100;
+        logs.truncate(100);
+        Ok(Response::new(GetBuildLogsResponse { logs, more }))
+    }
+
+    async fn watch_build(
+        &self,
+        req: Request<WatchBuildRequest>,
+    ) -> Result<Response<BoxStream<WatchBuildResponse>>, Status> {
+        let id = uuid(&req.into_inner().id)?;
+        let db = self.0.clone();
+        Ok(Response::new(Box::pin(async_stream::try_stream! {
+            let mut last = None;
+            loop {
+                let current = get(&mut *db.acquire().await.map_err(internal)?, id).await?;
+                let done = !matches!(current.status.as_str(), "queued" | "running");
+                if last.as_ref() != Some(&current) {
+                    last = Some(current);
+                    yield WatchBuildResponse { build: last.clone() };
+                }
+                if done { break; }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })))
+    }
+
+    async fn cancel_build(
+        &self,
+        req: Request<CancelBuildRequest>,
+    ) -> Result<Response<CancelBuildResponse>, Status> {
+        let id = uuid(&req.into_inner().id)?;
+        let mut tx = self.0.begin().await.map_err(internal)?;
+        let status: String = sqlx::query_scalar("SELECT status FROM builds WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Status::not_found("Build not found"))?;
+        match status.as_str() {
+            "queued" | "running" => {
+                sqlx::query("UPDATE builds SET status='cancelled', finished_at=now() WHERE id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+                sqlx::query("UPDATE promotions SET pending=NULL WHERE pending=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+            }
+            "cancelled" => {}
+            _ => return Err(Status::failed_precondition("Build already finished")),
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(Response::new(CancelBuildResponse {}))
+    }
+
+    async fn list_origins(
+        &self,
+        _: Request<ListOriginsRequest>,
+    ) -> Result<Response<ListOriginsResponse>, Status> {
+        let origins = sqlx::query(&format!("{ORIGIN} ORDER BY o.origin"))
+            .bind(OWNER)
+            .map(origin)
+            .fetch_all(&self.0)
+            .await
+            .map_err(internal)?;
+        Ok(Response::new(ListOriginsResponse { origins }))
+    }
+
+    async fn save_origin(
+        &self,
+        req: Request<SaveOriginRequest>,
+    ) -> Result<Response<SaveOriginResponse>, Status> {
+        let req = req.into_inner();
+        let value = normalize_origin(&req.origin)?;
+        let mut tx = self.0.begin().await.map_err(internal)?;
+        let query = if req.id.is_empty() {
+            sqlx::query_scalar("INSERT INTO origins (origin) VALUES ($1) RETURNING id").bind(value)
+        } else {
+            sqlx::query_scalar("UPDATE origins SET origin=$1 WHERE id=$2 RETURNING id")
+                .bind(value)
+                .bind(uuid(&req.id)?)
+        };
+        let id: Uuid = query
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| {
+                if e.as_database_error()
+                    .is_some_and(|e| e.is_unique_violation())
+                {
+                    Status::already_exists("Origin authority already registered")
+                } else {
+                    internal(e)
+                }
+            })?
+            .ok_or_else(|| Status::not_found("Origin not found"))?;
+        let saved = sqlx::query(&format!("{ORIGIN} WHERE o.id=$2"))
+            .bind(OWNER)
+            .bind(id)
+            .map(origin)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(Response::new(SaveOriginResponse {
+            origin: Some(saved),
+        }))
+    }
+
+    async fn delete_origin(
+        &self,
+        req: Request<DeleteOriginRequest>,
+    ) -> Result<Response<DeleteOriginResponse>, Status> {
+        let result = sqlx::query("DELETE FROM origins WHERE id=$1")
+            .bind(uuid(&req.into_inner().id)?)
+            .execute(&self.0)
+            .await
+            .map_err(|e| {
+                if e.as_database_error()
+                    .is_some_and(|e| e.is_foreign_key_violation())
+                {
+                    Status::failed_precondition("Origin assigned to an artifact")
+                } else {
+                    internal(e)
+                }
+            })?;
+        if result.rows_affected() == 0 {
+            return Err(Status::not_found("Origin not found"));
+        }
+        Ok(Response::new(DeleteOriginResponse {}))
+    }
+}

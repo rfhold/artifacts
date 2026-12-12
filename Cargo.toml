@@ -1,0 +1,45 @@
+[package]
+name = "artifacts"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+async-stream = "0.3.6"
+axum = "0.8"
+libc = "0.2.191"
+mime_guess = "2.0.5"
+object_store = { version = "0.12", features = ["aws"] }
+prost = "0.14"
+prost-types = "0.14"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+futures = "0.3"
+jsonschema = { version = "0.46", default-features = false }
+bigdecimal = "0.4"
+percent-encoding = "2"
+schemars = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "migrate", "json","uuid"] }
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-web = "0.14"
+tower-http = { version = "0.6", features = ["fs"] }
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4"] }
+seccompiler = "0.5"
+rmcp = { version = "3.13.0", features = ["transport-streamable-http-server","client","transport-streamable-http-client-reqwest"] }
+reqwest = { version = "0.13", features = ["json","form","rustls","stream"], default-features = false }
+base64 = "0.22"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+
+[build-dependencies]
+sha2 = "0.10"
+tonic-prost-build = "0.14"
+
+[profile.dev]
+debug = 0

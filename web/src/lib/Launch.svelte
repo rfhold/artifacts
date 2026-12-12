@@ -1,0 +1,86 @@
+<script lang="ts">
+  import { timestampMs } from '@bufbuild/protobuf/wkt'
+  import type { LaunchArtifactResponse } from '../gen/artifacts/v1/artifact_pb'
+  import { attachBridge } from './bridge'
+  import { artifacts } from './persistence'
+  import { Button } from './ui'
+
+  let { id, versionId, navigate }: {
+    id: string
+    versionId?: string
+    navigate: (url: string) => void
+  } = $props()
+
+  let launch = $state.raw<LaunchArtifactResponse>()
+  let error = $state('')
+  let attempt = $state(0)
+  let close = () => {}
+
+  $effect(() => {
+    attempt
+    error = ''
+    launch = undefined
+    let disposed = false
+    let timer: number
+    let active: LaunchArtifactResponse | undefined
+    const release = (launchId: string) => artifacts.closeLaunch({ launchId }).catch(() => {})
+    function stop(message = 'Launch closed.') {
+      if (disposed) return
+      disposed = true
+      window.clearTimeout(timer)
+      if (active) void release(active.launchId)
+      launch = undefined
+      error = message
+    }
+    close = () => stop()
+    artifacts.launchArtifact({ id, versionId }).then(result => {
+      if (disposed) return release(result.launchId)
+      active = result
+      const url = new URL(result.iframeUrl)
+      if (!['http:', 'https:'].includes(url.protocol) || url.origin === location.origin ||
+          url.username || url.password || !result.expiresAt) {
+        return stop('Invalid artifact launch.')
+      }
+      const remaining = timestampMs(result.expiresAt) - Date.now()
+      const expire = () => stop('Launch expired.')
+      if (remaining <= 0) return expire()
+      timer = window.setTimeout(expire, remaining)
+      launch = result
+    }).catch(reason => stop(reason instanceof Error ? reason.message : 'Could not launch artifact.'))
+    return () => stop()
+  })
+
+  function connect(frame: HTMLIFrameElement, session: LaunchArtifactResponse) {
+    return { destroy: attachBridge(frame, session, close) }
+  }
+</script>
+
+<svelte:window onpagehide={() => close()} />
+
+<section>
+  <header>
+    <Button label="Back to artifact" variant="secondary" onclick={() => navigate(`/artifacts/${id}`)} />
+    {#if launch}
+      <span>Build {launch.buildId}</span>
+      <Button label="Close" variant="secondary" onclick={() => close()} />
+    {/if}
+  </header>
+  {#if launch}
+    {#key launch.launchId}
+      <iframe title="Launched artifact" sandbox="allow-scripts allow-same-origin allow-forms"
+        referrerpolicy="origin" src={launch.iframeUrl} use:connect={launch}></iframe>
+    {/key}
+  {:else if error}
+    <div><p role="alert">{error}</p><Button label="Relaunch" onclick={() => attempt++} /></div>
+  {:else}
+    <div role="status">Launching artifact…</div>
+  {/if}
+</section>
+
+<style>
+  section { display: flex; flex-direction: column; height: 100dvh }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border) }
+  span { margin-left: auto; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  div { margin: auto; display: grid; gap: 12px; justify-items: center }
+  iframe { flex: 1; width: 100%; border: 0 }
+</style>

@@ -1,0 +1,10 @@
+config:
+  kubernetes:context: pantheon
+  artifacts:namespace: artifacts
+  artifacts:hostname: artifacts.holdenitdown.net
+  artifacts:databaseStorageSize: 20Gi
+  artifacts:storageClass: shared-fs
+  artifacts:bucketStorageClass: default-bucket
+  artifacts:s3Endpoint: https://s3.pantheon.holdenitdown.net
+  artifacts:protectData: "true"
+encryptionsalt: v1:I8Up1AcjGKY=:v1:xHlr3ZjLKG0iKg2m:dWQ0bRiMW2u43owQT0k+fPLIExZVPg==

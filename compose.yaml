@@ -1,0 +1,82 @@
+x-s3: &s3
+  AWS_ACCESS_KEY_ID: GK123456789012345678901234
+  AWS_SECRET_ACCESS_KEY: "1234567890123456789012345678901234567890123456789012345678901234"
+
+services:
+  postgres:
+    build:
+      context: .
+      target: postgres
+    environment:
+      POSTGRES_USER: artifacts
+      POSTGRES_PASSWORD: artifacts
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "artifacts", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  garage:
+    image: dxflrs/garage:v2.2.0
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - garage:/var/lib/garage
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  garage-init:
+    build:
+      context: .
+      target: bootstrap
+    network_mode: service:garage
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - garage:/var/lib/garage:ro
+    environment: *s3
+    depends_on:
+      garage:
+        condition: service_healthy
+  web:
+    build:
+      context: .
+      target: web-server
+    volumes:
+      - oauth-key:/var/lib/artifacts
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${ARTIFACTS_PORT:-8080}:8080"
+      - "127.0.0.1:${ARTIFACTS_RUNTIME_PORT:-8081}:8081"
+    environment: &environment
+      <<: *s3
+      DATABASE_URL: postgres://artifacts:artifacts@postgres/artifacts
+      AWS_ENDPOINT: http://garage:3900
+      OAUTH_CALLBACK_URL: ${OAUTH_CALLBACK_URL:-http://localhost:${ARTIFACTS_PORT:-8080}/oauth/callback}
+      OAUTH_KEY_PATH: /var/lib/artifacts/oauth.key
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.invalid}
+    depends_on: &dependencies
+      postgres:
+        condition: service_healthy
+      garage-init:
+        condition: service_completed_successfully
+  builder:
+    build:
+      context: .
+      target: builder
+    environment: *environment
+    depends_on: *dependencies
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 128
+
+volumes:
+  oauth-key:
+  postgres:
+  garage:

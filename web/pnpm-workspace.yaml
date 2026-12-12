@@ -1,0 +1,8 @@
+allowBuilds:
+  esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@storybook/builder-vite@11.0.5'
+  - '@storybook/svelte-vite@11.0.5'
+  - '@storybook/svelte@11.0.5'
+  - storybook@11.0.5
