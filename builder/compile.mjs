@@ -109,6 +109,7 @@ const graph = {
     if (source === '\0vite/preload-helper.js') return
     if (source === 'shell:bridge') return bridge
     if (source === 'shell:navigation') return join(shell, '../bridge/navigation.mjs')
+    if (source === 'shell:context') return join(shell, '../bridge/context.mjs')
     if (source === 'shell:editor') return join(shell, solid ? 'editor.tsx' : 'editor.ts')
     if (source === 'shell:config') return '\0shell:config'
     if (source.startsWith('artifact:')) return resolveArtifact(owner.key, source)

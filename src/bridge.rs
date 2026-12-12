@@ -194,7 +194,7 @@ impl Service {
         match target.and_then(|t| t.route).ok_or_else(invalid)? {
             target::Route::ConnectionId(id) => Ok((id, None, None)),
             target::Route::Binding(key) => {
-                let b = launch::resolve(&self.0.db, &key).await?;
+                let b = launch::resolve(&self.0.db, &key, method, p).await?;
                 authorize(&b, method, p)?;
                 Ok((b.connection_id.clone(), Some(b), Some(key)))
             }

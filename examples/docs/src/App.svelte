@@ -5,10 +5,14 @@
   import { navigation } from 'shell:navigation'
   import { config } from 'shell:config'
   import { FileEditor } from 'shell:editor'
+  import { createFeedback } from 'artifact:feedback'
+  import { createComments } from 'artifact:comments'
   import { encode, imageType, preview, resolve, route, tree, valid } from './files.js'
   import './docs.css'
 
   const { title = 'Docs', storeId, editable = true } = config
+  const feedback = createFeedback({ binding: 'feedback' })
+  const comments = createComments({ binding: 'comments' })
   const root = String(config.root ?? '').replace(/^\/+|\/+$/g, '')
   const prefix = root ? root + '/' : ''
   const home = String(config.home || 'README.md').replace(/^\/+/, '')
@@ -20,6 +24,7 @@
   let target = $derived(resolve(home, location, home))
   let path = $derived(target?.path ?? '')
   let parts = $derived(path.split('/'))
+  let commentScope = $state('document')
   let query = $state('')
   let mobile = $state(false)
   let files = $state.raw(new Map())
@@ -48,6 +53,44 @@
   let generation = 0
 
   const key = path => ({ storeId, key: prefix + path })
+
+  function openComments() {
+    const directory = path.slice(0, path.lastIndexOf('/') + 1)
+    if (commentScope === 'document') comments.openPanel({ resourceId: path })
+    else if (commentScope === 'directory') comments.openPanel({ pathPrefix: route(directory) })
+    else comments.openPanel()
+  }
+
+  function discuss(node, name) {
+    const markdown = node.querySelector('.markdown')
+    if (!markdown) return
+    let attachment
+    function attach() {
+      if (!markdown.childElementCount) return
+      observer.disconnect()
+      const counts = new Map()
+      let section = ''
+      for (const block of markdown.querySelectorAll(':scope > :is(h1,h2,h3,h4,h5,h6,p,pre,blockquote,table), :scope > :is(ul,ol) > li')) {
+        if (block.id) {
+          section = block.id
+          block.dataset.commentId = `heading:${section}`
+          continue
+        }
+        const text = block.textContent.trim().replace(/\s+/g, ' ') || block.querySelector('img')?.dataset.source || ''
+        let hash = 2166136261
+        for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619)
+        const id = `${section}:${block.localName}:${hash >>> 0}`
+        const count = counts.get(id) ?? 0
+        counts.set(id, count + 1)
+        block.dataset.commentId = `${id}:${count}`
+      }
+      attachment = comments.attach(markdown, { resource: { id: name, title: name, path: route(name) } })
+    }
+    const observer = new MutationObserver(attach)
+    observer.observe(markdown, { childList: true })
+    attach()
+    return { destroy() { observer.disconnect(); attachment?.destroy() } }
+  }
 
   async function call(name, args) {
     const result = await mcp.server('artifacts').callTool({ name, arguments: args }, { signal })
@@ -135,6 +178,8 @@
       abort.abort()
       clearInterval(timer)
       unsubscribe()
+      comments.destroy()
+      feedback.destroy()
     }
   })
 
@@ -157,7 +202,7 @@
 
   $effect(() => {
     const hash = target?.fragment
-    if (!loaded) return
+    if (!loaded || hash?.startsWith('#comment=')) return
     article.scrollTop = 0
     if (!hash) return
     let id
@@ -320,7 +365,7 @@
       <svg width="29" height="29" viewBox="0 0 24 24"><path d="M3 5q5-2 9 1 4-3 9-1v14q-5-2-9 1-4-3-9-1zM12 6v14"/></svg>
       {title}
     </a>
-    <label class="search">
+    <label class="search" data-feedback-private>
       <svg width="17" height="17" viewBox="0 0 20 20"><circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/></svg>
       <input type="search" placeholder="Search files" aria-label="Search files" bind:this={search} bind:value={query}/>
       {#if !query}<kbd>Ctrl K</kbd>{/if}
@@ -359,6 +404,15 @@
           {:else}<strong>{part}</strong>{/if}
         {/each}
       </div>
+      <div class="discussion">
+        <button onclick={() => feedback.open()}>Feedback</button>
+        <button onclick={openComments}>Comments</button>
+        <select aria-label="Comment scope" bind:value={commentScope}>
+          <option value="document">This document</option>
+          <option value="directory">This directory</option>
+          <option value="all">All documents</option>
+        </select>
+      </div>
       {#if editable && draft}
         <small>{draft.text === draft.original ? 'Editing' : 'Unsaved'}</small>
         <button disabled={busy} onclick={() => draft.text === draft.original ? drafts.delete(path) : ask('Discard')}>Cancel</button>
@@ -379,7 +433,7 @@
       <div class="page">
         {#if draft}
           {#key path}
-            <div inert={busy}>
+            <div inert={busy} data-feedback-private>
               <FileEditor {path} label={parts.at(-1)} value={draft.text} readonly={false}
                 onchange={text => drafts.set(path, { ...draft, text })} onlink={link} {resolveImage}/>
             </div>
@@ -393,11 +447,13 @@
         {:else if loaded.error}
           <div role="alert">{loaded.error} <button onclick={() => { retry++; refresh() }}>Retry</button></div>
         {:else}
-          {#key loaded.revision}
+          {#key `${path}:${loaded.revision}`}
             {#if loaded.image}
               <img src={loaded.image} alt={parts.at(-1)}/>
             {:else if loaded.text !== undefined}
-              <FileEditor {path} value={loaded.text} readonly onlink={link} {resolveImage}/>
+              <div use:discuss={path}>
+                <FileEditor {path} value={loaded.text} readonly onlink={link} {resolveImage}/>
+              </div>
             {:else}
               <h1>{parts.at(-1)}</h1><p>No preview for this file type.</p>
             {/if}
@@ -411,7 +467,7 @@
     </article>
   </main>
 
-  <dialog bind:this={dialog} aria-labelledby="action" oncancel={event => { if (busy) event.preventDefault() }}>
+  <dialog data-feedback-private bind:this={dialog} aria-labelledby="action" oncancel={event => { if (busy) event.preventDefault() }}>
     <form onsubmit={event => { event.preventDefault(); run(action) }}>
       <h2 id="action">{action}</h2>
       {#if action === 'Discard' || action === 'Delete'}

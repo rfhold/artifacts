@@ -123,8 +123,12 @@ body {
   border-bottom: 1px solid var(--border);
   min-height: 64px;
   gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
-.crumbs { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap }
+.discussion { display: flex; flex-wrap: wrap; align-items: center }
+.discussion select { font: inherit; font-size: 13px; color: var(--muted); border: 1px solid var(--border); background: var(--canvas); border-radius: var(--radius); padding: 6px }
+.crumbs { flex: 1 1 110px; min-width: 0; overflow-x: auto; white-space: nowrap }
 .docs .crumbs button { padding: 4px; font-weight: 400 }
 .crumbs strong { color: #283748; font-weight: 580 }
 .menu, .shade { display: none }

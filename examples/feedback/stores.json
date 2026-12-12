@@ -1,0 +1,27 @@
+{
+  "requirements": {
+    "submissions": { "kind": "relational", "collections": ["feedback"], "access": ["create"] },
+    "snapshots": { "kind": "objects", "access": ["create"] }
+  },
+  "schemas": {
+    "submissions": {
+      "feedback": {
+        "artifactId": "string",
+        "version": "integer",
+        "artifactTitle": "string",
+        "url": "string",
+        "route": "string",
+        "title": "string",
+        "viewportWidth": "integer",
+        "viewportHeight": "integer",
+        "scrollX": "number",
+        "scrollY": "number",
+        "timestamp": "string",
+        "category": "string",
+        "message": "string",
+        "snapshotKey": "string"
+      },
+      "triage": { "artifactId": "string", "status": "string", "notes": "string" }
+    }
+  }
+}

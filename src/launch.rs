@@ -33,12 +33,12 @@ impl Lease<'_> {
 }
 
 pub fn bindings(version: &Value) -> Result<Vec<Binding>, Status> {
-    let Some(rows) = version.get("bindings") else {
-        return Ok(vec![]);
-    };
+    let empty = Value::Array(vec![]);
+    let rows = version.get("bindings").unwrap_or(&empty);
     let invalid = || Status::invalid_argument("Invalid or duplicate MCP binding");
     let mut aliases = std::collections::HashSet::new();
-    rows.as_array()
+    let mut bindings = rows
+        .as_array()
         .ok_or_else(invalid)?
         .iter()
         .map(|row| {
@@ -62,7 +62,16 @@ pub fn bindings(version: &Value) -> Result<Vec<Binding>, Status> {
             }
             Ok(b)
         })
-        .collect()
+        .collect::<Result<Vec<_>, Status>>()?;
+    for grant in
+        crate::dependencies::grants(version).map_err(|e| Status::invalid_argument(e.to_string()))?
+    {
+        if !aliases.insert(grant.binding.alias.clone()) {
+            return Err(invalid());
+        }
+        bindings.push(grant.binding);
+    }
+    Ok(bindings)
 }
 
 pub async fn open(
@@ -118,12 +127,27 @@ pub async fn close(db: &PgPool, id: String) -> Result<(), Status> {
     Ok(())
 }
 
-pub async fn resolve(db: &PgPool, key: &LaunchBinding) -> Result<Binding, Status> {
-    let snapshot:Value=sqlx::query_scalar("SELECT d.body->'versions'->(b.version-1) FROM launches l JOIN builds b ON b.id=l.build_id
+pub async fn resolve(
+    db: &PgPool,
+    key: &LaunchBinding,
+    method: &str,
+    params: &Value,
+) -> Result<Binding, Status> {
+    let (artifact,snapshot):(String,Value)=sqlx::query_as("SELECT d.id::text,d.body->'versions'->(b.version-1) FROM launches l JOIN builds b ON b.id=l.build_id
         JOIN documents d ON d.id=b.artifact_id AND d.origin_id=l.origin_id AND d.kind='artifact' AND d.owner_id=l.owner_id
         WHERE l.owner_id=$1 AND l.id=$2::text::uuid AND l.expires_at>now()")
         .bind(OWNER).bind(&key.launch_id).fetch_optional(db).await.map_err(internal)?
         .ok_or_else(||Status::unauthenticated("LAUNCH_EXPIRED"))?;
+    if let Some(grant) = crate::dependencies::grants(&snapshot)
+        .map_err(internal)?
+        .into_iter()
+        .find(|g| g.binding.alias == key.alias)
+    {
+        if !grant.allows(&artifact, method, params) || grant.verify(db, &snapshot).await.is_err() {
+            return Err(Status::permission_denied("BINDING_DENIED"));
+        }
+        return Ok(grant.binding);
+    }
     bindings(&snapshot)?
         .into_iter()
         .find(|b| b.alias == key.alias)

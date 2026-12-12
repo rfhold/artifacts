@@ -5,7 +5,7 @@
   import ItemTree from './stores/ItemTree.svelte'
   import ItemEditor from './stores/ItemEditor.svelte'
   import type { Item } from './stores/storage'
-  import { initialVersion, persist, type Artifact, type Version } from './artifacts'
+  import { initialVersion, parseRequirements, persist, type Artifact, type Version } from './artifacts'
   import type { Shell } from '../gen/artifacts/v1/artifact_pb'
   import type { Origin } from '../gen/artifacts/v1/build_pb'
   import { listOrigins, artifacts as client } from './persistence'
@@ -136,7 +136,20 @@
       error = 'Import aliases and export subpaths must each be unique.'
       return
     }
-    const imports = Object.fromEntries(aliases.map((key, i) => [key, { artifactId: ids[i], version: Number(pins[i]) }]))
+    const imports = Object.fromEntries(aliases.map((key, i) => {
+      const pin = { artifactId: ids[i], version: Number(pins[i]) }
+      const requirements = artifacts.find(a => a.id === pin.artifactId)?.versions[pin.version - 1]?.requirements
+      if (!requirements || !Object.keys(requirements).length) return [key, pin]
+      const bindings = Object.fromEntries(Object.keys(requirements).map(slot => [slot, field(`store:${i}:${slot}`)]))
+      return [key, { ...pin, requirements, bindings }]
+    }))
+    let requirements
+    try {
+      requirements = parseRequirements(field('requirements'))
+    } catch (e) {
+      error = (e as Error).message
+      return
+    }
     const exports = Object.fromEntries(names.map((key, i) => [key, targets[i]]))
     const bindings = JSON.parse(field('bindings'))
     let config: Record<string, unknown>
@@ -155,7 +168,7 @@
       enabled: true, name: field('appName') || field('title'), shortName: field('shortName') || undefined,
       display: field('display'),
     } : undefined
-    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), imports, exports, bindings, config, appearance, pwa }
+    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), requirements, imports, exports, bindings, config, appearance, pwa }
     if (!shell || !shell.entryExtensions.some(ext => fields.entry.endsWith(ext))) {
       error = shell ? `Entry must end in ${shell.entryExtensions.join(' or ')}.` : 'Choose a shell.'
       return

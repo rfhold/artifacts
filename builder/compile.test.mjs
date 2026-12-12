@@ -177,14 +177,18 @@ test('worker opens only same-origin notification targets', async () => {
   assert.deepEqual(opened, ['https://install.test/todos/abc', ...Array(3).fill('https://install.test/')])
 })
 
-test('Todo builds with paired device preferences and task links', async t => {
+test('Todo builds with paired device preferences, task links and cross-shell embeds', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'todo-'))
   t.after(() => rm(workspace, { recursive: true, force: true }))
   const shellId = 'solid-v0'
   await cp(join(shells, '../examples/todo/src'), join(workspace, 'modules/root/src'), { recursive: true })
-  await writeFile(join(workspace, 'input.json'), JSON.stringify({
-    shellId, root: 'root', modules: { root: { shellId, entry: 'src/App.tsx', imports: {}, exports: {} } },
-  }))
+  const imports = { feedback: 'feedback', comments: 'comments' }
+  const modules = { root: { shellId, entry: 'src/App.tsx', imports, exports: {} } }
+  for (const name of Object.keys(imports)) {
+    await cp(join(shells, `../examples/${name}/src`), join(workspace, `modules/${name}/src`), { recursive: true })
+    modules[name] = { shellId: 'svelte-v0', entry: 'src/App.svelte', imports: {}, exports: { '.': 'src/index.js' } }
+  }
+  await writeFile(join(workspace, 'input.json'), JSON.stringify({ shellId, root: 'root', modules }))
   await promisify(execFile)(process.execPath, [compiler, workspace, shells])
   const assets = join(workspace, 'dist/assets')
   const bundle = await readFile(join(assets, (await readdir(assets)).find(file => file.endsWith('.js'))), 'utf8')

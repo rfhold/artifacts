@@ -1,0 +1,27 @@
+{
+  "requirements": {
+    "conversations": {
+      "kind": "relational",
+      "collections": ["threads"],
+      "access": ["read", "create", "update"]
+    }
+  },
+  "schemas": {
+    "conversations": {
+      "threads": {
+        "artifactId": "string",
+        "artifactTitle": "string",
+        "origin": "string",
+        "resourceId": "string",
+        "title": "string",
+        "path": "string",
+        "scopes": "string",
+        "anchor": "string",
+        "excerpt": "string",
+        "messages": "string",
+        "resolved": "boolean",
+        "updated": "string"
+      }
+    }
+  }
+}

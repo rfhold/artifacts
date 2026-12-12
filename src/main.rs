@@ -11,6 +11,7 @@ mod appearance;
 mod bridge;
 mod builds;
 mod catalog;
+mod dependencies;
 mod events;
 mod graph;
 mod icons;

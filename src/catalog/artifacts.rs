@@ -1,4 +1,5 @@
 use super::*;
+use crate::dependencies::{Pin, Requirements};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -17,6 +18,9 @@ struct Grant {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
+    imports: Option<BTreeMap<String, Pin>>,
+    exports: Option<BTreeMap<String, String>>,
+    requirements: Option<Requirements>,
     title: String,
     /// solid-v0 or svelte-v0
     shell_id: String,
@@ -35,6 +39,9 @@ pub(super) struct Create {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Update {
+    imports: Option<BTreeMap<String, Pin>>,
+    exports: Option<BTreeMap<String, String>>,
+    requirements: Option<Requirements>,
     id: String,
     expected_revision: u32,
     title: Option<String>,
@@ -148,6 +155,9 @@ pub(super) async fn create_artifact(storage: &Storage, input: Create) -> Output 
         .files
         .unwrap_or_else(|| [(entry.clone(), shell.starter_source)].into());
     let patch = Update {
+        imports: input.imports,
+        exports: input.exports,
+        requirements: input.requirements,
         id: uuid::Uuid::new_v4().to_string(),
         expected_revision: 0,
         title: Some(input.title),
@@ -197,6 +207,15 @@ async fn append(storage: &Storage, input: Update, mut body: Value) -> Output {
     }
     if let Some(bindings) = input.bindings {
         next["bindings"] = json!(bindings)
+    }
+    if let Some(imports) = input.imports {
+        next["imports"] = json!(imports);
+    }
+    if let Some(exports) = input.exports {
+        next["exports"] = json!(exports);
+    }
+    if let Some(requirements) = input.requirements {
+        next["requirements"] = json!(requirements);
     }
     if let Some(config) = input.config {
         next["config"] = json!(config)

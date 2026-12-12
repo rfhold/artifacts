@@ -1,7 +1,14 @@
 <script>
   import { onMount } from 'svelte'
   import { mcp } from 'shell:bridge'
+  import { config } from 'shell:config'
+  import { navigation } from 'shell:navigation'
+  import { createFeedback } from 'artifact:feedback'
+  import { createComments } from 'artifact:comments'
 
+  const feedback = createFeedback({ binding: 'feedback' })
+  const comments = createComments({ binding: 'comments' })
+  const postPath = id => `/posts/${encodeURIComponent(id)}`
   let posts = $state([])
   let selected = $state('')
   let current = $derived(posts.find(p => p.id === selected) ?? posts[0])
@@ -46,9 +53,10 @@
       await mcp.ready()
       if (signal.aborted) return
       const stores = await list('list_stores', 'stores', {})
-      const [store, duplicate] = stores.filter(s => s.spec.name === 'Example Blog')
-      if (duplicate) throw Error('More than one store has the name Example Blog.')
-      if (!store) throw Error('Cannot find the Example Blog store.')
+      const storeName = config.storeName ?? 'Example Blog'
+      const [store, duplicate] = stores.filter(s => s.spec.name === storeName)
+      if (duplicate) throw Error(`More than one store has the name ${storeName}.`)
+      if (!store) throw Error(`Cannot find the ${storeName} store.`)
       storeId = store.id
       await refresh()
       busy = false
@@ -67,9 +75,22 @@
   }
 
   onMount(() => {
+    const unsubscribe = navigation.subscribe(route => {
+      const id = route.match(/^\/posts\/([^/#?]+)/)?.[1]
+      try { selected = id ? decodeURIComponent(id) : '' } catch { selected = '' }
+    })
     connect()
-    return () => controller.abort()
+    return () => {
+      unsubscribe()
+      controller.abort()
+      comments.destroy()
+      feedback.destroy()
+    }
   })
+
+  function discuss(node, { id, title }) {
+    return comments.attach(node, { resource: { id, title, path: postPath(id) } })
+  }
 
   function start(post) {
     error = ''
@@ -88,7 +109,7 @@
     error = ''
     try {
       await call('write_batch', { storeId, mutations: [mutation] })
-      selected = remove ? '' : key.id
+      navigation.push(remove ? '/' : postPath(key.id))
       draft = null
     } catch (e) {
       error = String(e)
@@ -104,6 +125,8 @@
     <h1>Field notes</h1>
     <span>{status}</span>
     {#if status === 'Disconnected'}<button onclick={() => location.reload()}>Reconnect</button>{/if}
+    <button onclick={() => feedback.open()}>Feedback</button>
+    <button disabled={!!draft} onclick={() => comments.openPanel(current ? { resourceId: current.id } : {})}>Comments</button>
     <button class="primary" disabled={busy || !!draft} onclick={() => start()}>New post</button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
@@ -112,11 +135,11 @@
       <small>Posts / {posts.length}</small>
       {#each posts as post (post.id)}
         <button class:active={current?.id === post.id && !draft} disabled={!!draft}
-          onclick={() => selected = post.id}>{post.title}</button>
+          onclick={() => navigation.push(postPath(post.id))}>{post.title}</button>
       {/each}
     </nav>
     {#if draft}
-      <form onsubmit={event => { event.preventDefault(); save() }}>
+      <form data-feedback-private onsubmit={event => { event.preventDefault(); save() }}>
         <label>Title<input required bind:value={draft.title} disabled={busy} /></label>
         <label>Body<textarea rows="14" required bind:value={draft.body} disabled={busy}></textarea></label>
         {#if draft.id && !posts.some(p => p.id === draft.id && p.revision === draft.revision)}
@@ -139,14 +162,16 @@
         </footer>
       </form>
     {:else if current}
-      <article>
-        <footer>
-          <small>{current.body.trim().split(/\s+/).length} words</small>
-          <button onclick={() => start(current)}>Edit post</button>
-        </footer>
-        <h2>{current.title}</h2>
-        <p>{current.body}</p>
-      </article>
+      {#key `${current.id}:${current.revision}`}
+        <article use:discuss={current}>
+          <footer>
+            <small>{current.body.trim().split(/\s+/).length} words</small>
+            <button onclick={() => start(current)}>Edit post</button>
+          </footer>
+          <h2 data-comment-id={`${current.id}:title`}>{current.title}</h2>
+          <p data-comment-id={current.id}>{current.body}</p>
+        </article>
+      {/key}
     {:else if !busy}
       <article><h2>Your first post</h2><p>Choose New post to write a note.</p></article>
     {/if}

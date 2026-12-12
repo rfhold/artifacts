@@ -5,16 +5,13 @@ use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Pin {
-    artifact_id: String,
-    version: i32,
-}
+use crate::dependencies::{self, Pin, Requirements};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Version {
+    #[serde(default)]
+    requirements: Requirements,
     #[serde(default)]
     config: BTreeMap<String, serde_json::Value>,
     shell_id: String,
@@ -56,7 +53,7 @@ pub struct Graph {
     pub modules: BTreeMap<String, Module>,
 }
 
-fn alias(name: &str) -> bool {
+pub fn alias(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -68,6 +65,7 @@ pub async fn validate_latest(tx: &mut Transaction<'_, Postgres>, id: &str) -> Re
     let version:serde_json::Value=sqlx::query_scalar("SELECT body->'versions'->-1 FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2")
         .bind(crate::OWNER).bind(id).fetch_one(&mut **tx).await?;
     let v: Version = serde_json::from_value(version)?;
+    dependencies::validate(&v.requirements)?;
     for (name, path) in v.exports {
         ensure!(
             (name == "." || name.split('/').all(alias)) && v.files.iter().any(|f| f.path == path),
@@ -85,12 +83,9 @@ pub async fn validate_latest(tx: &mut Transaction<'_, Postgres>, id: &str) -> Re
             alias(&name) && dep != id && pin.version > 0,
             "Invalid import {name}"
         );
-        let available:Option<i32>=sqlx::query_scalar("SELECT jsonb_array_length(body->'versions') FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2 FOR KEY SHARE")
-            .bind(crate::OWNER).bind(dep).fetch_optional(&mut **tx).await?;
-        ensure!(
-            available.unwrap_or(0) >= pin.version,
-            "Missing version for import {name}"
-        );
+        pin.verify(tx)
+            .await
+            .map_err(|e| anyhow::anyhow!("Import {name}: {e}"))?;
         let cycle: bool = sqlx::query_scalar(
             "WITH RECURSIVE deps(id) AS (
                 SELECT $1::uuid UNION

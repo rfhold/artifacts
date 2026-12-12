@@ -62,8 +62,14 @@ async fn bundle(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let (prefix, build, settings): (String, Uuid, Option<serde_json::Value>) = sqlx::query_as(
-        "SELECT b.output,b.id,d.body->'versions'->(b.version-1) FROM origins o
+    let (prefix, build, settings, artifact, number): (
+        String,
+        Uuid,
+        Option<serde_json::Value>,
+        Uuid,
+        i32,
+    ) = sqlx::query_as(
+        "SELECT b.output,b.id,d.body->'versions'->(b.version-1),d.id,b.version FROM origins o
          JOIN documents d ON d.origin_id = o.id
          LEFT JOIN promotions p ON p.artifact_id = d.id
          JOIN builds b ON b.artifact_id = d.id AND b.id = COALESCE($3::uuid, p.active)
@@ -169,8 +175,15 @@ async fn bundle(
         let html = html.replace("./assets/", &format!("/builds/{build}/assets/"));
         let head = look.head(&root, build);
         let background = look.background;
+        let context = serde_json::json!({
+            "artifactId":artifact.to_string(),"version":number,"title":version["title"],
+            "imports":version["imports"]
+        })
+        .to_string()
+        .replace('<', "\\u003c");
         let metadata = format!(
             r#"{head}<style>:where(html){{background:{background}}}</style>
+            <script type="application/json" id="artifact-context">{context}</script>
             <script>window.__artifactsPwa={enabled};window.__artifactBuild='{build}'</script>
             <script>{}</script>"#,
             include_str!("../shells/bridge/title.js")

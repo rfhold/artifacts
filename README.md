@@ -28,7 +28,8 @@ data is not imported.
 
 With Compose on its default ports, run `pnpm --dir web install --frozen-lockfile`
 and `pnpm --dir web examples`. The installer prints configuration-hosted
-launch URLs. It skips assigned origins and refuses to reuse an existing store.
+launch URLs. It skips assigned origins. New consumers share the example
+libraries' stores, but each consumer has its own application data.
 The examples are ordinary editable artifacts, each built and promoted on a
 separate `example-*.localhost:8081` origin.
 
@@ -36,14 +37,24 @@ separate `example-*.localhost:8081` origin.
   Artifacts MCP, including management tools. Select a bound server to inspect
   capabilities, call tools, read resources, subscribe, or stream events.
 - [Todo](examples/todo/src) uses Solid and the **Example Todo** store.
+- [Feedback](examples/feedback/src) exports a feedback dialog and hosts the
+  inbox, triage notes and HTML snapshot viewer.
+- [Comments](examples/comments/src) exports inline conversations and hosts
+  the cross-artifact conversation browser.
 - [Blog](examples/blog/src) uses Svelte and the **Example Blog** store.
   Both data examples can list stores, find records and write batches within
   their respective store grants.
 - [Docs](examples/docs/src) uses Svelte and **Example Docs**, an object store.
-  Run `pnpm --dir web examples --docs-only` to install just this example.
+  Run `pnpm --dir web examples --docs-only` for Docs and its two dependencies.
   The installer copies [starter documents](examples/docs/content) into the
   store once. File changes go straight to the store without an artifact build.
   The file tree, search, breadcrumbs and file actions belong to this artifact.
+
+To try all five apps alongside older examples, run
+`pnpm --dir web examples --composition`. This uses separate stores and
+`http://composition-{docs,blog,todo,comments,feedback}.localhost:8081/` origins.
+Anyone with access to the standalone inboxes can see their contents and use
+their management grants. Comment names are display names, not verified identities.
 
 To inspect a remote server, open the Inspector artifact in **Settings**, choose
 **Bind server**, select a connection, enter an alias and grant operations.
@@ -127,6 +138,93 @@ require the same shell; plain JS/TS can cross shells. Imports are bundled at
 build time. Dynamic imports require literal paths. CSS imports inject styles
 without rewriting URLs. Historical pins prevent deletion of referenced artifacts
 and the server rejects circular dependencies.
+
+### Store requirements
+
+An application can expose a library through its `.` export and keep a
+separate entry for its own UI. In **Settings → Exports**, declare the
+stores that consumers must supply. For example:
+
+```json
+{
+  "notes": {
+    "kind": "relational",
+    "collections": ["notes"],
+    "access": ["create", "read", "update"]
+  },
+  "attachments": { "kind": "objects", "access": ["create"] }
+}
+```
+
+Under **Imports**, choose the version, review its access and map each slot
+to a compatible store. **Upgrade** selects a newer promoted version and
+clears the mappings for review. Save and promote the consumer to activate it.
+The MCP `create_artifact` and `update_artifact` tools also accept `exports`,
+`requirements` and `imports`. Each import pin contains `artifactId`, `version`,
+a copy of the dependency's `requirements` and `bindings` from slot to store ID.
+Pins without requirements need only the ID and version.
+
+`shell:context` exposes the root artifact's `artifactId`, `version`, `title`,
+`buildId`, `origin` and current public `url`. Configuration previews also use
+the public route. Feedback records the selected version separately.
+For a direct import named `ui`:
+
+```js
+import { context } from 'shell:context'
+import { mcp } from 'shell:bridge'
+
+const { alias, storeId } = context.store('ui', 'notes')
+const server = mcp.server(alias)
+await server.callTool({ name: 'find_records', arguments: {
+  storeId, collection: 'notes',
+  filters: [{ field: 'artifactId', comparison: 1, valueJson: JSON.stringify(context.artifactId) }]
+} })
+```
+
+The server checks each `dep.<import>.<slot>` call against the launch's
+consumer and immutable pin. Relational collections need a string `artifactId`
+property. Use the equality filter above for reads. For `write_batch`, prefix
+record IDs with `<artifactId>:` and set `fieldsJson.artifactId` to the same
+consumer ID. Object keys start with `<artifactId>/`. Use `read_object` or
+`put_object`. Omit `expectedRevision` for creates; supply it for updates.
+These grants exclude deletes, unscoped queries and event streams.
+All code in the consumer shares its grants, including any separate MCP
+bindings. The library's own management grants stay with its standalone app.
+
+### Embed Feedback and Comments
+
+Pin the examples as `feedback` and `comments`. Map their slots to the
+corresponding example stores. The [Feedback](examples/feedback/stores.json)
+and [Comments](examples/comments/stores.json) manifests describe the schemas.
+
+```js
+import { createFeedback } from 'artifact:feedback'
+import { createComments } from 'artifact:comments'
+
+const feedback = createFeedback({ binding: 'feedback' })
+feedbackButton.onclick = () => feedback.open()
+const comments = createComments({ binding: 'comments' })
+const page = comments.attach(article, {
+  resource: { id: docId, title, path: '/guides/install', scopes: ['project:docs'] },
+  selector: '[data-comment-id]',
+  getAnchor: element => element.dataset.commentId
+})
+commentsButton.onclick = () => comments.openPanel({ resourceId: docId })
+```
+
+Use stable, unique anchor IDs within each resource. Call `page.destroy()`
+when the resource changes. Call both libraries' `destroy()` methods on teardown.
+Use `openPanel()` for all threads in the consumer, or pass `pathPrefix`,
+`scope` or `resourceId` to filter them. These filters control the view.
+Docs uses file paths, heading IDs and block text hashes. A rename or text
+change can leave a thread without its original anchor.
+
+Feedback captures the current URL and a static HTML copy when the dialog
+opens. It uploads the copy on submission. Mark private regions with
+`data-feedback-private`. The copy excludes form values, scripts and embedded
+media. The inbox reconstructs a script-free preview in a sandbox.
+Object and record writes are separate. A failed record write can leave an
+unreferenced snapshot.
 
 ## Bundled shells
 

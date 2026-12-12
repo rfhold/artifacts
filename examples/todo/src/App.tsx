@@ -1,5 +1,9 @@
 import { For, Show, createSignal, onCleanup, onMount } from 'solid-js'
 import { disconnect, mcp, notifications, standalone } from 'shell:bridge'
+import { config } from 'shell:config'
+import { navigation } from 'shell:navigation'
+import { createFeedback } from 'artifact:feedback'
+import { createComments } from 'artifact:comments'
 import './style.css'
 
 type Task = { id: string; revision: string; title: string; completed: boolean }
@@ -59,6 +63,9 @@ function Preferences(props: { storeId: string }) {
 }
 
 export default function App() {
+  const feedback = createFeedback({ binding: 'feedback' })
+  const comments = createComments({ binding: 'comments' })
+  let listRoot!: HTMLUListElement
   const [tasks, setTasks] = createSignal<Task[]>([])
   const [filter, setFilter] = createSignal('All')
   const [draft, setDraft] = createSignal('')
@@ -67,7 +74,7 @@ export default function App() {
   const [error, setError] = createSignal('')
   const [status, setStatus] = createSignal('Connecting')
   const [paired, setPaired] = createSignal(false)
-  const targetId = standalone() && location.pathname.match(/^\/todos\/([^/]+)$/)?.[1]
+  const [targetId, setTargetId] = createSignal<string>()
   const done = () => tasks().filter(t => t.completed).length
   const visible = () => tasks().filter(t => filter() === 'All' || t.completed === (filter() === 'Done'))
   const controller = new AbortController()
@@ -106,14 +113,15 @@ export default function App() {
       await mcp.ready()
       if (signal.aborted) return
       const stores = await list('list_stores', 'stores', {})
-      const [store, duplicate] = stores.filter(s => s.spec.name === 'Example Todo')
-      if (duplicate) throw Error('More than one store has the name Example Todo.')
-      if (!store) throw Error('Cannot find the Example Todo store.')
+      const storeName = config.storeName ?? 'Example Todo'
+      const [store, duplicate] = stores.filter(s => s.spec.name === storeName)
+      if (duplicate) throw Error(`More than one store has the name ${storeName}.`)
+      if (!store) throw Error(`Cannot find the ${storeName} store.`)
       storeId = store.id
       await refresh()
       setPaired(standalone())
       setBusy(false)
-      if (targetId) document.querySelector('li[aria-current]')?.scrollIntoView({ block: 'center' })
+      if (targetId()) scrollToTask()
       const notifications = { resourceSubscriptions: [`artifacts://stores/${storeId}/collections/todos`] }
       for await (const _ of server().listen({ notifications }, { signal })) {
         setStatus('Live')
@@ -128,8 +136,26 @@ export default function App() {
     }
   }
 
-  onMount(() => { void connect() })
-  onCleanup(() => controller.abort())
+  function scrollToTask() {
+    listRoot.querySelector('li[aria-current]')?.scrollIntoView({ block: 'center' })
+  }
+
+  onMount(() => {
+    const unsubscribe = navigation.subscribe((route: string) => {
+      setTargetId(route.match(/^\/todos\/([^/#?]+)/)?.[1])
+      setFilter('All')
+      if (targetId()) scrollToTask()
+    })
+    const attachment = comments.attach(listRoot, { resource: { id: 'todos', title: 'Todo', path: '/' } })
+    void connect()
+    onCleanup(() => {
+      unsubscribe()
+      controller.abort()
+      attachment.destroy()
+      comments.destroy()
+      feedback.destroy()
+    })
+  })
 
   async function save(task?: Task, remove = false) {
     if (busy()) return
@@ -160,12 +186,14 @@ export default function App() {
     <header>
       <div><small>Task list</small><h1>Todo</h1></div>
       <span classList={{ live: status() === 'Live' }}>{status()}</span>
+      <button onClick={() => feedback.open()}>Feedback</button>
+      <button onClick={() => comments.openPanel()}>Comments</button>
     </header>
     <Show when={status() === 'Disconnected'}>
       <button onClick={() => location.reload()}>Reconnect</button>
     </Show>
     <Show when={error()}><p role="alert">{error()}</p></Show>
-    <form onSubmit={e => { e.preventDefault(); void save() }}>
+    <form data-feedback-private="" onSubmit={e => { e.preventDefault(); void save() }}>
       <input aria-label="New task" placeholder="What needs to get done?" value={draft()} disabled={busy()}
         onInput={e => setDraft(e.currentTarget.value)} />
       <button class="primary" disabled={busy() || !draft().trim()}>Add task</button>
@@ -178,16 +206,16 @@ export default function App() {
     </nav>
     <progress aria-label="Tasks complete" max={tasks().length || 1} value={done()} />
     <Show when={editing()}>{item =>
-      <form onSubmit={e => { e.preventDefault(); void save(item()) }}>
+      <form data-feedback-private="" onSubmit={e => { e.preventDefault(); void save(item()) }}>
         <input aria-label="Edit task" value={item().title} disabled={busy()}
           onInput={e => edit({ ...item(), title: e.currentTarget.value })} />
         <button class="primary" disabled={busy() || !item().title.trim()}>Save</button>
         <button type="button" disabled={busy()} onClick={() => edit(undefined)}>Cancel</button>
       </form>
     }</Show>
-    <ul>
+    <ul ref={listRoot}>
       <For each={visible()} fallback={<li class="empty">{busy() ? 'Please wait…' : tasks().length ? 'No tasks in this view.' : 'Add your first task above.'}</li>}>
-        {task => <li aria-current={encodeURIComponent(task.id) === targetId ? 'true' : undefined}>
+        {task => <li data-comment-id={task.id} aria-current={encodeURIComponent(task.id) === targetId() ? 'true' : undefined}>
           <label classList={{ complete: task.completed }}>
             <input type="checkbox" checked={task.completed} disabled={busy() || !!editing()}
               onChange={e => {
