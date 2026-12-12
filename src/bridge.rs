@@ -65,12 +65,13 @@ fn store_access(b: &Binding, p: &Value) -> Result<(), Status> {
         "find_records" | "get_record" | "write_batch" | "list_related_records" | "list_objects" => {
             &a["storeId"]
         }
-        "read_object" | "put_object" | "delete_object" => &a["key"]["storeId"],
+        "read_object" | "put_object" | "move_object" | "delete_object" => &a["key"]["storeId"],
         "get_store" | "update_store" | "delete_store" => &a["id"],
         "create_store" => return Err(denied()),
         _ => return Ok(()),
     };
-    let root = format!("artifacts://stores/{}/", id.as_str().ok_or_else(denied)?);
+    let id = id.as_str().ok_or_else(denied)?;
+    let root = format!("artifacts://stores/{id}/");
     if allowed(b, &root) {
         return Ok(());
     }
@@ -79,6 +80,10 @@ fn store_access(b: &Binding, p: &Value) -> Result<(), Status> {
             .is_some_and(|c| allowed(b, &format!("{root}collections/{c}/")))
     };
     let granted = match name {
+        "move_object" => [&a["key"]["key"], &a["destination"]].iter().all(|key| {
+            key.as_str()
+                .is_some_and(|key| allowed(b, &catalog::object_uri(id, key)))
+        }),
         "find_records" => accepts(&a["collection"]),
         "get_record" => accepts(&a["key"]["collection"]),
         "write_batch" => a["mutations"].as_array().is_some_and(|rows| {
@@ -327,6 +332,27 @@ fn page(cursor: String) -> Value {
         json!({})
     } else {
         json!({"cursor":cursor})
+    }
+}
+
+#[test]
+fn move_object_requires_both_keys_in_scope() {
+    let binding = Binding {
+        connection_id: "artifacts".into(),
+        operations: vec![BridgeOperation::CallTool as i32],
+        resource_prefixes: vec!["artifacts://stores/one/objects/my%20docs/".into()],
+        ..Default::default()
+    };
+    for (id, key, destination, ok) in [
+        ("one", "my docs/a", "my docs/b", true),
+        ("two", "my docs/a", "my docs/b", false),
+        ("one", "other/a", "my docs/b", false),
+        ("one", "my docs/a", "other/b", false),
+        ("one", "my docs/a", "my%20docs/b", false),
+    ] {
+        let args = json!({"key":{"storeId":id,"key":key},"destination":destination,"expectedRevision":"1"});
+        let params = json!({"name":"move_object","arguments":args});
+        assert_eq!(authorize(&binding, "tools/call", &params).is_ok(), ok);
     }
 }
 

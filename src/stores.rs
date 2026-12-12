@@ -35,6 +35,13 @@ fn check_revision(actual: Option<&str>, expected: Option<&str>) -> Result<()> {
     }
 }
 
+fn validate_object_path(path: &str) -> Result<()> {
+    if path.split('/').any(|s| matches!(s.trim(), "" | "." | "..")) {
+        return Err(invalid("Invalid object path"));
+    }
+    Ok(())
+}
+
 fn page<T>(
     mut rows: Vec<T>,
     cursor: &str,
@@ -70,6 +77,13 @@ struct Item {
 }
 
 impl Item {
+    fn touch(&mut self) {
+        self.extra.insert(
+            "updatedAt".into(),
+            json!(prost_types::Timestamp::from(std::time::SystemTime::now()).to_string()),
+        );
+    }
+
     fn new(path: String, data: Value) -> Self {
         Self {
             path,
@@ -195,6 +209,22 @@ impl Body {
         }
     }
 
+    fn move_object(
+        &mut self,
+        path: &str,
+        destination: String,
+        expected: &str,
+    ) -> Result<&mut Item> {
+        validate_object_path(&destination)?;
+        let index = required(self.check(path, Some(expected))?)?;
+        self.check(&destination, None)?;
+        let item = &mut self.items[index];
+        item.path = destination;
+        item.revision = Uuid::new_v4().to_string();
+        item.touch();
+        Ok(item)
+    }
+
     fn delete(&mut self, path: &str, expected: &str) -> Result<()> {
         let index = required(self.check(path, Some(expected))?)?;
         self.items.remove(index);
@@ -230,7 +260,7 @@ impl Service {
                     .parse::<prost_types::Timestamp>()
                     .map_err(internal)?,
             ),
-            _ => {
+            (_, updated) => {
                 let hash = required(item.data["sha256"].as_str())?;
                 if !crate::valid_hash(hash) {
                     return Err(invalid("Invalid blob hash"));
@@ -243,10 +273,14 @@ impl Service {
                     .map_err(internal)?;
                 (
                     meta.size,
-                    prost_types::Timestamp {
-                        seconds: meta.last_modified.timestamp(),
-                        nanos: meta.last_modified.timestamp_subsec_nanos() as i32,
-                    },
+                    updated
+                        .map(str::parse)
+                        .transpose()
+                        .map_err(internal)?
+                        .unwrap_or(prost_types::Timestamp {
+                            seconds: meta.last_modified.timestamp(),
+                            nanos: meta.last_modified.timestamp_subsec_nanos() as i32,
+                        }),
                 )
             }
         };
@@ -434,13 +468,7 @@ impl StoreService for Service {
     ) -> Result<Response<PutObjectResponse>> {
         let req = req.into_inner();
         let key = required(req.key)?;
-        if key
-            .key
-            .split('/')
-            .any(|s| matches!(s.trim(), "" | "." | ".."))
-        {
-            return Err(invalid("Invalid object path"));
-        }
+        validate_object_path(&key.key)?;
         let mut doc = self.objects(&key.store_id).await?;
         let index = doc.body.check(&key.key, req.expected_revision.as_deref())?;
         let size = req.data.len();
@@ -452,14 +480,28 @@ impl StoreService for Service {
             .sha256;
         let mut item = Item::new(key.key, json!({"sha256":hash,"type":req.content_type}));
         item.extra.insert("size".into(), json!(size));
-        item.extra.insert(
-            "updatedAt".into(),
-            json!(prost_types::Timestamp::from(std::time::SystemTime::now()).to_string()),
-        );
+        item.touch();
         let object = self.info(&doc.id, &item).await?;
         doc.body.replace(index, item);
         doc.save(&self.0, false).await?;
         Ok(Response::new(PutObjectResponse {
+            object: Some(object),
+        }))
+    }
+
+    async fn move_object(
+        &self,
+        req: Request<MoveObjectRequest>,
+    ) -> Result<Response<MoveObjectResponse>> {
+        let req = req.into_inner();
+        let key = required(req.key)?;
+        let mut doc = self.objects(&key.store_id).await?;
+        let item = doc
+            .body
+            .move_object(&key.key, req.destination, &req.expected_revision)?;
+        let object = self.info(&doc.id, item).await?;
+        doc.save(&self.0, false).await?;
+        Ok(Response::new(MoveObjectResponse {
             object: Some(object),
         }))
     }

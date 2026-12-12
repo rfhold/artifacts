@@ -1,0 +1,154 @@
+body {
+  margin: 0;
+  --ink: #202a37;
+  color: var(--ink);
+  font: 14px/1.5 system-ui, sans-serif;
+  --accent: #126556;
+  --border: #dce3e6;
+  --canvas: #fff;
+  --surface: #f6f8f9;
+  --muted: #617181;
+  --tint: #e0f2ed;
+  --radius: 7px;
+}
+*, *::before, *::after { box-sizing: border-box }
+.docs {
+  display: grid;
+  grid-template-columns: clamp(245px, 23vw, 320px) minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+}
+.docs > aside, .docs > main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.docs > aside {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 0 18px;
+}
+.docs :is(aside, header, dialog) :is(input, button), .page > button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  min-width: 0;
+}
+.docs :is(aside, header, dialog) button, .page > button {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+.docs :is(aside, header, dialog) button:hover, .docs nav a:hover { background: #e9eef0 }
+.docs :is(header, dialog, .page) button.primary { color: white; background: var(--accent); padding-inline: 16px }
+.docs dialog button.danger { background: #af3539 }
+.docs button.primary:hover { filter: brightness(1.15) }
+.docs button:disabled { opacity: .5; cursor: default }
+.docs :is(aside, header) svg {
+  stroke: currentColor;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+  flex: none;
+}
+.brand, .search, .docs nav a, .folder, .section, .docs > main > header, .crumbs, .actions, .docs aside footer, .metadata {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.docs aside a { color: inherit; text-decoration: none }
+.docs aside .brand {
+  font-size: 19px;
+  letter-spacing: -.03em;
+  font-weight: 680;
+  min-height: 70px;
+  overflow-wrap: anywhere;
+  gap: 12px;
+}
+.brand svg { color: var(--accent) }
+.docs .search, .docs dialog input {
+  border: 1px solid var(--border);
+  background: white;
+  border-radius: var(--radius);
+  padding: 8px 10px;
+}
+.docs .search { color: var(--muted); font-size: 13px }
+.search:focus-within { outline: 2px solid var(--accent) }
+.search input { flex: 1; outline: none }
+.search kbd { font: 11px system-ui; white-space: nowrap }
+.section {
+  margin: 26px 7px 9px;
+  font-size: 11px;
+  font-weight: 660;
+  text-transform: uppercase;
+  letter-spacing: .09em;
+}
+.section, .docs aside footer, .metadata, .docs small, .crumbs { color: var(--muted) }
+.docs aside nav, .docs > main > article { flex: 1; overflow: auto; overscroll-behavior: contain }
+.docs aside nav { margin: 0 -6px; padding: 3px 6px; color: #425368 }
+.docs aside nav a, .docs aside .folder {
+  padding: 8px;
+  font-size: 14px;
+  border-radius: var(--radius);
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.docs nav small { margin-left: auto }
+.docs aside nav a[aria-current] { background: var(--tint); color: var(--accent); font-weight: 600 }
+.folder .expanded { transform: rotate(90deg) }
+.nested { margin-left: 14px; padding-left: 6px; border-left: 1px solid var(--border) }
+.docs aside .actions { margin-top: 15px }
+.docs aside .actions button { border: 1px solid var(--border); background: white; flex: 1 }
+.docs aside .actions button:hover { border-color: var(--accent) }
+.docs aside footer { justify-content: space-between; font-size: 12px; padding: 12px 0 }
+.live::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #159572;
+  margin-right: 7px;
+}
+.docs > main > header {
+  padding: 12px clamp(14px, 3vw, 42px);
+  border-bottom: 1px solid var(--border);
+  min-height: 64px;
+  gap: 4px;
+}
+.crumbs { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap }
+.docs .crumbs button { padding: 4px; font-weight: 400 }
+.crumbs strong { color: #283748; font-weight: 580 }
+.menu, .shade { display: none }
+.page { max-width: 880px; margin: auto; padding: clamp(24px, 4vw, 64px) clamp(18px, 4vw, 52px) }
+.page .markdown, .page .tiptap { font-size: 16px }
+.page .markdown :is(h1, h2, h3) { line-height: 1.25; letter-spacing: -.025em; scroll-margin-top: 22px }
+.page .markdown > :first-child { margin-top: 0 }
+.page .cm-editor { --canvas: #282c34; --surface: #22262e; --border: #414654 }
+.page > img { display: block; margin: auto; max-width: 100%; max-height: 70vh; object-fit: contain }
+.metadata { margin-top: 40px; border-top: 1px solid var(--border); padding-top: 18px; justify-content: space-between; font-size: 12px; flex-wrap: wrap }
+.docs [role=alert] { color: #853c1f; background: #fff4e6; padding: 12px 20px; overflow-wrap: anywhere }
+.docs dialog { border: 0; border-radius: 14px; padding: 26px; width: min(420px, 92vw); color: inherit; overflow-wrap: anywhere }
+.docs dialog::backdrop, .shade { background: #12243360 }
+.docs dialog h2 { margin: 0 0 18px; font-size: 20px }
+.docs dialog input { display: block; width: 100%; margin: 7px 0 }
+.docs dialog .actions { justify-content: flex-end; margin-top: 22px }
+@media (max-width: 760px) {
+  .docs { grid-template-columns: minmax(0, 1fr) }
+  .docs > aside { display: none }
+  .mobile > aside { display: flex; position: fixed; z-index: 3; inset: 0 auto 0 0; width: min(320px, 86vw) }
+  .menu, .shade { display: grid; place-items: center }
+  .shade { position: fixed; inset: 0; z-index: 2; border: 0 }
+  .docs > main > header { padding: 10px 8px; min-height: 55px }
+  .docs > main > header button { padding-inline: 7px }
+  .docs header small { display: none }
+  .search kbd { display: none }
+}

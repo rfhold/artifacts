@@ -1,5 +1,46 @@
 use super::*;
 
+#[test]
+fn move_object_checks_both_paths_before_changing_the_snapshot() {
+    use tonic::Code;
+    let mut snapshot = Snapshot::decode((
+        "docs".into(),
+        5,
+        json!({
+            "kind":"objects","name":"Docs","items":[
+                {"path":"old","data":{"sha256":"hash","type":"text/plain"},"size":12},
+                {"path":"taken","data":{"sha256":"other"}}
+            ]
+        }),
+    ))
+    .unwrap();
+    let body = &mut snapshot.body;
+    let before = serde_json::to_value(&*body).unwrap();
+    for (source, destination, revision, code) in [
+        ("missing", "new", "5", Code::NotFound),
+        ("old", "new", "4", Code::Aborted),
+        ("old", "taken", "5", Code::AlreadyExists),
+        ("old", "old", "5", Code::AlreadyExists),
+        ("old", "../new", "5", Code::InvalidArgument),
+        ("old", "dir//new", "5", Code::InvalidArgument),
+    ] {
+        let err = body
+            .move_object(source, destination.into(), revision)
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), code);
+        assert_eq!(serde_json::to_value(&*body).unwrap(), before);
+    }
+    body.move_object("old", "dir/new".into(), "5").unwrap();
+    assert!(body.item("old").is_err());
+    let moved = body.item("dir/new").unwrap();
+    assert_ne!(moved.revision, "5");
+    assert_eq!(moved.data, before["items"][0]["data"]);
+    assert_eq!(moved.extra["size"], 12);
+    assert!(moved.extra["updatedAt"].is_string());
+    assert_eq!(body.item("taken").unwrap().revision, "5");
+}
+
 fn tree() -> Body {
     let spec = serde_json::from_value(json!({
         "name":"Tree",
@@ -112,7 +153,17 @@ fn numeric_sort_and_paging_preserve_large_integers_and_break_ties_by_id() {
 #[test]
 fn descriptors_accept_example_and_reject_ambiguous_mutations() {
     let tools = tools();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
+    let schema = &tools.iter().find(|t| t["name"] == "move_object").unwrap()["inputSchema"];
+    let validator = jsonschema::draft7::new(schema).unwrap();
+    let mut args = json!({"key":{"storeId":"docs","key":"old"},"destination":"new"});
+    assert!(!validator.is_valid(&args));
+    args["expectedRevision"] = json!("5");
+    assert!(validator.is_valid(&args));
+    let request: MoveObjectRequest = serde_json::from_value(args.clone()).unwrap();
+    assert_eq!(request.expected_revision, "5");
+    args["destination"] = json!({"storeId":"other","key":"new"});
+    assert!(!validator.is_valid(&args));
     let schema = &tools.iter().find(|t| t["name"] == "write_batch").unwrap()["inputSchema"];
     let validator = jsonschema::draft7::new(schema).unwrap();
     let mut args = json!({"storeId":"tree","mutations":[{"put":{"key":{"collection":"nodes","id":"node"},"fieldsJson":"{}"}}]});

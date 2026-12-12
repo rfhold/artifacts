@@ -21,6 +21,7 @@ mod resources;
 use artifacts::*;
 use connections::*;
 use jobs::*;
+pub(crate) use resources::object_uri;
 
 type Output = Result<Value, Status>;
 
@@ -240,6 +241,7 @@ mod tests {
             "list_origins",
             "write_batch",
             "read_object",
+            "move_object",
         ] {
             assert!(names.contains(name), "Missing {name}");
         }

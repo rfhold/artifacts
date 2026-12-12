@@ -23,7 +23,13 @@
   list<Server>(DocumentKind.CONNECTION).then(rows => servers = rows).catch(() => serverError = 'Could not load servers.')
   let path = $state(location.pathname)
   let search = $state(location.search)
-  let launchId = $derived(path.match(/^\/launch\/([^/]+)$/)?.[1])
+  let fragment = location.hash
+  function syncLocation() {
+    path = location.pathname
+    search = location.search
+    fragment = location.hash
+  }
+  let launchId = $derived(path.match(/^\/launch\/([^/]+)(?:\/|$)/)?.[1])
   let dirty = $state(false)
   let configuring = $derived(path === '/connections' || path.startsWith('/connections/'))
   let exploring = $derived(path === '/stores' || path.startsWith('/stores/'))
@@ -37,8 +43,7 @@
     if (dirty && !confirm('Discard unsaved changes?')) return
     dirty = false
     history.pushState(null, '', url)
-    path = location.pathname
-    search = location.search
+    syncLocation()
   }
 
   function follow(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
@@ -65,17 +70,18 @@
 </script>
 
 <svelte:window onpopstate={() => {
-  if (dirty && !confirm('Discard unsaved changes?')) history.pushState(null, '', path)
+  const sameLaunch = launchId && location.pathname.match(/^\/launch\/([^/]+)/)?.[1] === launchId && location.search === search
+  if (sameLaunch) syncLocation()
+  else if (dirty && !confirm('Discard unsaved changes?')) history.pushState(null, '', path + search + fragment)
   else {
     dirty = false
-    path = location.pathname
-    search = location.search
+    syncLocation()
   }
 }} />
 <svelte:head><title>{launchId ? 'Artifact' : heading} · Configuration</title></svelte:head>
 
 {#if launchId}
-  <Launch id={launchId} versionId={new URLSearchParams(search).get('version') ?? undefined} {navigate} />
+  <Launch id={launchId} versionId={new URLSearchParams(search).get('version') ?? undefined} {navigate} bind:dirty onRoute={syncLocation} />
 {:else}
 <header>
   <nav>

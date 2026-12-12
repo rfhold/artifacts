@@ -27,6 +27,7 @@ fn main() -> std::io::Result<()> {
         let mut hash = Sha256::new();
         for path in [
             "builder/compile.mjs",
+            "packages/editor",
             "shells/bridge",
             "Dockerfile",
             &format!("shells/{shell}"),

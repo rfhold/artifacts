@@ -37,8 +37,13 @@ separate `example-*.localhost:8081` origin.
   capabilities, call tools, read resources, subscribe, or stream events.
 - [Todo](examples/todo/src) uses Solid and the **Example Todo** store.
 - [Blog](examples/blog/src) uses Svelte and the **Example Blog** store.
-  Both data examples can list stores, find records and write batches. The
-  tool restriction applies to tool names, not the store IDs in their arguments.
+  Both data examples can list stores, find records and write batches within
+  their respective store grants.
+- [Docs](examples/docs/src) uses Svelte and **Example Docs**, an object store.
+  Run `pnpm --dir web examples --docs-only` to install just this example.
+  The installer copies [starter documents](examples/docs/content) into the
+  store once. File changes go straight to the store without an artifact build.
+  The file tree, search, breadcrumbs and file actions belong to this artifact.
 
 To inspect a remote server, open the Inspector artifact in **Settings**, choose
 **Bind server**, select a connection, enter an alias and grant operations.
@@ -97,7 +102,7 @@ socket creation, a temporary workspace and fixed shell dependencies. Limits:
 60 CPU seconds and 120 seconds wall time per attempt.
 
 The digest covers the shell sources and lockfile, builder script, Dockerfile
-with pinned Node image, entry, sorted source hashes and resolved import graph.
+with pinned Node image, entry, sorted source hashes, root configuration and resolved import graph.
 Successful outputs are shared across versions, artifacts and workers via
 PostgreSQL and Garage. Rebuild bypasses completed results. Each attempt uploads
 to a distinct prefix and writes its manifest last. Only the latest pending
@@ -138,6 +143,47 @@ Switching shells keeps existing files and offers a starter if no compatible
 entry exists. The standalone pages render the bundled starters, not saved edits.
 For incompatible API changes, add a new package under `shells/`, register a
 new ID and bridge version, and bundle its build alongside previous releases.
+
+### Editor, configuration and navigation
+
+Both shells expose the same [file editor](packages/editor) as the web app.
+The path selects the language. Markdown supports rich text and source modes.
+For Svelte, bind `value`; for Solid, pass `value` and `onchange`.
+
+```svelte
+<script>
+  import { FileEditor } from 'shell:editor'
+  import { config } from 'shell:config'
+  import { navigation } from 'shell:navigation'
+
+  let text = $state('# Welcome')
+</script>
+
+<FileEditor path="README.md" bind:value={text} readonly={config.editable === false} />
+<a href={navigation.href('/guide.md')}>Guide</a>
+```
+
+Set **Settings → Artifact configuration** to a public JSON object, or pass
+`config` to `create_artifact` or `update_artifact`. An update replaces the
+whole object; omit it to retain the current value or send `{}` to clear it.
+The compiler bundles the root version's settings, including for imported code.
+Keep secrets out of this object. Bindings control access.
+
+Docs uses `title`, `storeId`, `root` (optional folder), `home` (relative to
+the root, default `README.md`) and `editable`. To connect another store,
+change both `storeId` and the `artifacts` binding's `artifacts://stores/{id}/`
+prefix. For read-only access, set `editable` to `false` and remove `put_object`,
+`move_object` and `delete_object` from the binding. A folder root limits the
+view, not the grant.
+
+`navigation.current()` returns the artifact-relative route. Use `push` to add
+a history entry, `replace` to update it and `subscribe` to follow route changes.
+The subscription returns a cleanup function. `href` produces a link for the
+current host. Call `navigation.setDirty(true)` to request confirmation before
+leaving a launch, then clear it after saving or discarding all drafts.
+Docs keeps unsaved drafts in memory across file navigation.
+A launch URL such as `/launch/{id}/guides/authoring.md?version=2`
+opens the file in that version of the app. The store still serves current content.
 
 ## Development
 
@@ -216,7 +262,9 @@ never take an owner ID from a request. OAuth is for outbound connections only.
 
 Both kinds share store discovery, configuration and lifecycle. Relational
 stores support PostgreSQL record queries, reference fields and atomic batches. S3 object
-stores support prefix listing, whole-object reads, puts and deletes. Object
+stores support prefix listing, whole-object reads, puts, moves and deletes.
+`move_object` takes `key`, `destination` (a new path in the same store) and
+`expectedRevision`. It rejects stale revisions and occupied destinations. Object
 payloads must fit in one RPC.
 
 ## MCP bridge

@@ -15,6 +15,8 @@ struct Pin {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Version {
+    #[serde(default)]
+    config: BTreeMap<String, serde_json::Value>,
     shell_id: String,
     entry: String,
     files: Vec<File>,
@@ -36,6 +38,8 @@ struct Data {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Module {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    config: BTreeMap<String, serde_json::Value>,
     entry: String,
     shell_id: String,
     imports: BTreeMap<String, String>,
@@ -146,6 +150,11 @@ pub async fn resolve(tx: &mut Transaction<'_, Postgres>, id: &str, version: i32)
         graph.modules.insert(
             keys[&(id, version)].clone(),
             Module {
+                config: if (id, version) == root {
+                    v.config
+                } else {
+                    BTreeMap::new()
+                },
                 shell_id: v.shell_id,
                 entry: v.entry,
                 exports: v.exports,

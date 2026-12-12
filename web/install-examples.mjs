@@ -21,9 +21,11 @@ const examples = [
   ['inspector', 'MCP Inspector', 'svelte-v0'],
   ['todo', 'Todo', 'solid-v0', 'todos', { title: 'string', completed: 'boolean' }],
   ['blog', 'Blog', 'svelte-v0', 'posts', { title: 'string', body: 'string' }],
+  ['docs', 'Docs', 'svelte-v0'],
 ]
 
 for (const [slug, title, shellId, collection, fields] of examples) {
+  if (process.argv.includes('--docs-only') && slug !== 'docs') continue
   const url = `http://example-${slug}.localhost:${process.env.ARTIFACTS_RUNTIME_PORT ?? 8081}`
   const existing = origins.find(o => o.origin === url)
   const upgrade = process.argv.includes('--upgrade-todo')
@@ -57,7 +59,28 @@ for (const [slug, title, shellId, collection, fields] of examples) {
         original.bindings[0].connectionId !== 'artifacts' || original.imports || original.exports || original.pwa)
       throw Error('Todo has changed; refusing to upgrade')
   }
-  if (collection) {
+  let config
+  if (slug === 'docs') {
+    const name = 'Example Docs'
+    if (documents.some(d => JSON.parse(d.json).name === name)) {
+      throw new Error(`Store "${name}" already exists; refusing to reuse it.`)
+    }
+    const { store } = await stores.createStore({ spec: { name, kind: { case: 'objects', value: {} } } })
+    config = { title: 'Docs', storeId: store.id, root: '', home: 'README.md', editable: true }
+    binding.operations = [BridgeOperation.DISCOVER, BridgeOperation.LIST_TOOLS, BridgeOperation.CALL_TOOL,
+      BridgeOperation.LISTEN, BridgeOperation.LIST_EVENTS, BridgeOperation.STREAM_EVENTS]
+    binding.tools = ['list_objects', 'read_object', 'put_object', 'move_object', 'delete_object']
+    binding.resourcePrefixes = [`artifacts://stores/${store.id}/`]
+    const content = new URL('content/', root)
+    for (const file of await readdir(content, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue
+      const key = relative(fileURLToPath(content), join(file.parentPath, file.name))
+      await stores.putObject({
+        key: { storeId: store.id, key }, data: await readFile(new URL(key, content)),
+        contentType: key.endsWith('.md') ? 'text/markdown' : 'application/json',
+      })
+    }
+  } else if (collection) {
     const name = `Example ${title}`
     const retained = documents.find(d => JSON.parse(d.json).name === name)
     if (!upgrade && retained) {
@@ -82,7 +105,7 @@ for (const [slug, title, shellId, collection, fields] of examples) {
   const origin = existing ?? (await builds.saveOrigin({ origin: url })).origin
   const id = previous?.id ?? crypto.randomUUID()
   const entry = shellId === 'solid-v0' ? 'src/App.tsx' : 'src/App.svelte'
-  const version = { title, shellId, entry, files, saved: Date.now(), bindings: [binding] }
+  const version = { title, shellId, entry, files, saved: Date.now(), bindings: [binding], config }
   if (slug === 'todo') version.pwa = { enabled: true, name: title, themeColor: '#162235', display: 'standalone' }
   body.versions.push(version)
   const { revision } = await storage.writeDocument({

@@ -27,7 +27,7 @@ const languages = {
 
 export type Language = keyof typeof languages | 'Plain text'
 
-export function mountCode(parent: HTMLElement, language: Language, label: string, value: string, change: (value: string) => void) {
+export function mountCode(parent: HTMLElement, language: Language, label: string, value: string, change: (value: string) => void, readonly: boolean) {
   return new EditorView({
     parent,
     doc: value,
@@ -36,6 +36,8 @@ export function mountCode(parent: HTMLElement, language: Language, label: string
       oneDark,
       language === 'Plain text' ? [] : languages[language](),
       EditorView.lineWrapping,
+      EditorState.readOnly.of(readonly),
+      EditorView.editable.of(!readonly),
       EditorView.contentAttributes.of({ 'aria-label': label }),
       EditorState.tabSize.of(2),
       EditorView.updateListener.of(update => {

@@ -17,6 +17,7 @@ service StoreService {
   rpc ListObjects(ListObjectsRequest) returns (ListObjectsResponse);
   rpc ReadObject(ReadObjectRequest) returns (ReadObjectResponse);
   rpc PutObject(PutObjectRequest) returns (PutObjectResponse);
+  rpc MoveObject(MoveObjectRequest) returns (MoveObjectResponse);
   rpc DeleteObject(DeleteObjectRequest) returns (DeleteObjectResponse);
 }
 
@@ -233,3 +234,13 @@ message DeleteObjectRequest {
   string expected_revision = 2;
 }
 message DeleteObjectResponse {}
+
+message MoveObjectRequest {
+  ObjectKey key = 1;
+  // Full object key in the same store. Must not already exist.
+  string destination = 2;
+  string expected_revision = 3;
+}
+message MoveObjectResponse {
+  ObjectInfo object = 1;
+}

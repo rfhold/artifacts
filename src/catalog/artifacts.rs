@@ -27,6 +27,8 @@ pub(super) struct Create {
     /// Existing unassigned runtime origin ID.
     origin_id: Option<String>,
     bindings: Option<Vec<Grant>>,
+    /// Public JSON settings bundled with this version, exposed via shell:config.
+    config: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -43,6 +45,8 @@ pub(super) struct Update {
     origin_id: Option<String>,
     /// Replace the entire binding list. Use [] to remove all access.
     bindings: Option<Vec<Grant>>,
+    /// Replace public shell:config settings. Omit to keep them, or pass {} to clear.
+    config: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -148,6 +152,7 @@ pub(super) async fn create_artifact(storage: &Storage, input: Create) -> Output 
         entry: Some(entry),
         origin_id: input.origin_id,
         bindings: input.bindings,
+        config: input.config,
         files: Some(
             files
                 .into_iter()
@@ -188,6 +193,9 @@ async fn append(storage: &Storage, input: Update, mut body: Value) -> Output {
     }
     if let Some(bindings) = input.bindings {
         next["bindings"] = json!(bindings)
+    }
+    if let Some(config) = input.config {
+        next["config"] = json!(config)
     }
     let entry = next["entry"].clone();
     let files = next["files"]

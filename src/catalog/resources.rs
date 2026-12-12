@@ -70,17 +70,16 @@ fn encode(segment: &str) -> String {
     utf8_percent_encode(segment, SEGMENT).to_string()
 }
 
+pub(crate) fn object_uri(id: &str, key: &str) -> String {
+    let path = key.split('/').map(encode).collect::<Vec<_>>().join("/");
+    format!("artifacts://stores/{}/objects/{path}", encode(id))
+}
+
 fn link_objects(list: &mut Value, id: &str) {
     if let Some(objects) = list["objects"].as_array_mut() {
         for obj in objects {
             if let (Some(key), Some(rev)) = (obj["key"]["key"].as_str(), obj["revision"].as_str()) {
-                let path = key.split('/').map(encode).collect::<Vec<_>>().join("/");
-                obj["uri"] = format!(
-                    "artifacts://stores/{}/objects/{path}?revision={}",
-                    encode(id),
-                    encode(rev)
-                )
-                .into();
+                obj["uri"] = format!("{}?revision={}", object_uri(id, key), encode(rev)).into();
             }
         }
     }

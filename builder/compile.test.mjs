@@ -192,13 +192,13 @@ test('Todo builds with paired device preferences and task links', async t => {
   assert.match(bundle, /\/todos\/\{\{recordId\}\}/)
 })
 
-async function fixture(t, shellId, source) {
+async function fixture(t, shellId, source, config) {
   const workspace = await mkdtemp(join(tmpdir(), 'artifact-'))
   t.after(() => rm(workspace, { recursive: true, force: true }))
   const solid = shellId === 'solid-v0'
   const entry = solid ? 'src/Custom.tsx' : 'src/Custom.svelte'
   const modules = {
-    m0: { shellId, entry, imports: { lib: 'm1', component: 'm2' }, exports: {} },
+    m0: { shellId, entry, imports: { lib: 'm1', component: 'm2' }, exports: {}, config },
     m1: {
       shellId: solid ? 'svelte-v0' : 'solid-v0',
       entry: solid ? 'unused.svelte' : 'unused.tsx',
@@ -234,6 +234,23 @@ async function fixture(t, shellId, source) {
 }
 
 for (const shell of ['solid-v0', 'svelte-v0']) {
+  test(`${shell}: resolves the editor, navigation and root config with lazy editor chunks`, async t => {
+    const dist = await fixture(t, shell, `
+      import { FileEditor } from "shell:editor"
+      import { config } from "shell:config"
+      import { navigation } from "shell:navigation"
+      console.log(FileEditor, config, navigation.current())
+    `, { title: 'docs-config-";throw 1;//', ['__proto__']: { enabled: true } })
+    const assets = join(dist, 'assets')
+    const chunks = await Promise.all((await readdir(assets)).map(file => readFile(join(assets, file), 'utf8')))
+    const main = chunks.find(code => code.includes('docs-config-'))
+    assert.match(main, /Loading editor/)
+    assert.match(main, /__proto__/)
+    assert.doesNotMatch(main, /cm-content|renderInlineAsText/)
+    assert.ok(chunks.some(code => code !== main && code.includes('cm-content')))
+    assert.ok(chunks.some(code => code !== main && code.includes('renderInlineAsText')))
+  })
+
   test(`${shell}: builds fixed shell with static and dynamic imports`, async t => {
     const dist = await fixture(t, shell, `
       import "./style.css"
@@ -266,6 +283,9 @@ for (const [source, error] of [
   ['import("/etc/passwd?raw")', /Unsupported import/],
   ['import "node:fs"', /Unsupported import/],
   ['import "shell:bridge/private"', /Unsupported import/],
+  ['import "shell:editor/private"', /Unsupported import/],
+  ['import "@artifacts/editor"', /Unsupported import/],
+  ['import "svelte"', /Unsupported import/],
   ['console.log(import.meta.glob("./*"))', /import.meta.glob is unavailable/],
 ]) {
   test(`rejects ${source}`, t => assert.rejects(fixture(t, 'solid-v0', source), error))

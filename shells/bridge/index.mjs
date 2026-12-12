@@ -3,7 +3,51 @@ let connecting
 let aliases = []
 let closed
 let sequence = 0
+let onRoute
 const pending = new Map()
+
+export function setDirty(dirty) {
+  if (window.parent !== window) {
+    ready().then(() => port.postMessage({ type: 'navigation.dirty', dirty: !!dirty })).catch(() => {})
+  }
+}
+
+export function connectNavigation(route, change) {
+  onRoute = change
+  const connected = ready()
+  let moved = false
+  connected.then(() => {
+    if (!moved) port.postMessage({ type: 'navigation.sync', route })
+  }).catch(() => {})
+  return (next, replace) => {
+    moved = true
+    connected.then(() => port.postMessage({ type: 'navigation.go', route: next, replace })).catch(() => {})
+  }
+}
+
+export function routeURL(route, base, search) {
+  if (typeof route !== 'string' || !route.startsWith('/') || route.startsWith('//') ||
+      /[?\\]|\/(?:\.|%2e){1,2}(?:\/|$)/i.test(route.split('#', 1)[0]) ||
+      /[\t\r\n]/.test(route)) throw Error('Invalid artifact route')
+  const url = new URL(base + route)
+  if (!url.href.startsWith(base + '/')) throw Error('Invalid artifact route')
+  if (base === url.origin && (/^\/(?:builds|assets|_pwa|manifest\.webmanifest|index\.html)(?:\/|$)/.test(url.pathname) || url.pathname.includes('%25'))) {
+    url.hash = 'route=' + encodeURIComponent(url.pathname + url.hash)
+    url.pathname = '/'
+  }
+  url.search = search
+  return url
+}
+
+export function readRoute(url, prefix = '') {
+  if (!prefix && url.pathname === '/' && url.hash.startsWith('#route=')) {
+    try {
+      const route = decodeURIComponent(url.hash.slice(7))
+      if (routeURL(route, url.origin, '').hash === url.hash) return route
+    } catch { /* Ordinary fragment. */ }
+  }
+  return (url.pathname.slice(prefix.length) || '/') + url.hash
+}
 
 export function standalone() {
   return window.__artifactsPwa === true && (window.parent === window || window.origin === 'null')
@@ -120,6 +164,7 @@ function decode(json) {
 
 function receive({ data }) {
   if (data.type === 'bridge.close') return close()
+  if (data.type === 'navigation.change') return onRoute?.(data.route)
   const call = pending.get(data.id)
   if (!call) return
   try {

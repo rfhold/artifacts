@@ -18,17 +18,20 @@ FROM node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577
 RUN npm install -g pnpm@11.29.1
 
 FROM node AS solid-v0
-WORKDIR /shell
+WORKDIR /shells/solid-v0
+COPY packages/editor /packages/editor
 COPY shells/solid-v0/ .
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM node AS svelte-v0
-WORKDIR /shell
+WORKDIR /shells/svelte-v0
+COPY packages/editor /packages/editor
 COPY shells/svelte-v0/ .
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM node AS web
 WORKDIR /web
+COPY packages/editor /packages/editor
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ .
@@ -39,6 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compil
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs Dockerfile ./
 COPY proto proto
+COPY packages/editor packages/editor
 COPY shells shells
 COPY builder builder
 COPY src src
@@ -49,8 +53,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM node AS builder
 WORKDIR /app
 COPY --from=server /artifacts .
-COPY --from=solid-v0 /shell /opt/shells/solid-v0
-COPY --from=svelte-v0 /shell /opt/shells/svelte-v0
+COPY --from=solid-v0 /shells/solid-v0 /opt/shells/solid-v0
+COPY --from=svelte-v0 /shells/svelte-v0 /opt/shells/svelte-v0
 COPY shells/bridge /opt/shells/bridge
 COPY builder /opt/builder
 COPY migrations migrations
@@ -71,8 +75,8 @@ RUN install -d -o 65534 -g 65534 -m 700 /var/lib/artifacts
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=server /artifacts .
 COPY --from=web /web/dist dist
-COPY --from=solid-v0 /shell/dist shells/solid-v0
-COPY --from=svelte-v0 /shell/dist shells/svelte-v0
+COPY --from=solid-v0 /shells/solid-v0/dist shells/solid-v0
+COPY --from=svelte-v0 /shells/svelte-v0/dist shells/svelte-v0
 COPY migrations migrations
 USER 65534:65534
 ENTRYPOINT ["./artifacts"]

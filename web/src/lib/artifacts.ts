@@ -10,6 +10,7 @@ export type ServerBinding = {
 }
 
 type Metadata = {
+  config?: Record<string, unknown>
   bindings?: ServerBinding[]
   title: string
   shellId: string

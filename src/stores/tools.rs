@@ -155,6 +155,14 @@ fn descriptors() -> Vec<Value> {
             ),
         ),
         descriptor(
+            "move_object",
+            "Atomically rename an object at the specified revision. Destination is an unused full key in the same store.",
+            object(
+                json!({"key":key,"destination":text,"expectedRevision":text}),
+                &["key", "destination", "expectedRevision"],
+            ),
+        ),
+        descriptor(
             "delete_object",
             "Remove an object at the specified revision.",
             object(
@@ -229,6 +237,7 @@ pub async fn call(storage: &Storage, name: &str, mut args: Value) -> Result<Valu
             let result = service.put_object(Request::new(input)).await?.into_inner();
             json!({"object":info(required(result.object)?)?})
         }
+        "move_object" => json!({"object":info(required(invoke!(move_object).object)?)?}),
         "delete_object" => json!(invoke!(delete_object)),
         _ => return Err(Status::not_found("Unknown store tool")),
     };

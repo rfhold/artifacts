@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { Plus } from '@lucide/svelte'
-  import { Button, TextField } from './ui'
+  import { Button, FileEditor, TextField } from './ui'
   import ItemTree from './stores/ItemTree.svelte'
   import ItemEditor from './stores/ItemEditor.svelte'
   import type { Item } from './stores/storage'
@@ -24,6 +24,7 @@
 
   let number = $state(untrack(() => artifact?.versions.length ?? 0))
   let version = $derived(artifact?.versions[number - 1])
+  let configText = $state(untrack(() => JSON.stringify(version?.config ?? {}, null, 2)))
   let shellId = $state(untrack(() => version?.shellId ?? shells[0].id))
   let shell = $derived(shells.find(s => s.id === shellId))
   let compatible = $derived(version?.files.filter(f => shell?.entryExtensions.some(ext => f.path.endsWith(ext))) ?? [])
@@ -65,6 +66,7 @@
     dirty = false
     error = ''
     number = n
+    configText = JSON.stringify(artifact?.versions[n - 1]?.config ?? {}, null, 2)
     path = file
     settings = configure
     originId = artifact?.originId ?? ''
@@ -145,11 +147,19 @@
     const imports = Object.fromEntries(aliases.map((key, i) => [key, { artifactId: ids[i], version: Number(pins[i]) }]))
     const exports = Object.fromEntries(names.map((key, i) => [key, targets[i]]))
     const bindings = JSON.parse(field('bindings'))
+    let config: Record<string, unknown>
+    try {
+      config = JSON.parse(configText)
+      if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error()
+    } catch {
+      error = 'Artifact configuration must be a JSON object.'
+      return
+    }
     const pwa = data.has('pwa') ? {
       enabled: true, name: field('appName') || field('title'), shortName: field('shortName') || undefined,
       icon: field('icon') || undefined, themeColor: field('themeColor'), display: field('display'),
     } : undefined
-    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), imports, exports, bindings, pwa }
+    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), imports, exports, bindings, config, pwa }
     if (!shell || !shell.entryExtensions.some(ext => fields.entry.endsWith(ext))) {
       error = shell ? `Entry must end in ${shell.entryExtensions.join(' or ')}.` : 'Choose a shell.'
       return
@@ -268,6 +278,11 @@
           <Button label="Revoke all browsers" variant="secondary" onclick={() => pair(true)} />
         {/if}
       </fieldset>
+      <details>
+        <summary>Artifact configuration</summary>
+        <small>Public JSON for this version. Import it from <code>shell:config</code>. Keep secrets out of this file.</small>
+        <FileEditor path="config.json" label="Configuration" bind:value={configText} onchange={changed} />
+      </details>
       <Bindings {version} {changed} />
       <Modules artifacts={artifacts.filter(a => a.id !== artifact?.id)} {version} {changed} />
       <footer>

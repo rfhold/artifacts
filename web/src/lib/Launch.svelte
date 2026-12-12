@@ -5,7 +5,9 @@
   import { artifacts } from './persistence'
   import { Button } from './ui'
 
-  let { id, versionId, navigate }: {
+  let { id, versionId, navigate, dirty = $bindable(false), onRoute }: {
+    dirty: boolean
+    onRoute: () => void
     id: string
     versionId?: string
     navigate: (url: string) => void
@@ -27,6 +29,7 @@
     function stop(message = 'Launch closed.') {
       if (disposed) return
       disposed = true
+      dirty = false
       window.clearTimeout(timer)
       if (active) void release(active.launchId)
       launch = undefined
@@ -51,24 +54,32 @@
   })
 
   function connect(frame: HTMLIFrameElement, session: LaunchArtifactResponse) {
-    return { destroy: attachBridge(frame, session, close) }
+    return { destroy: attachBridge(frame, session, close, value => dirty = value, onRoute) }
+  }
+
+  function initialUrl(src: string) {
+    const url = new URL(src)
+    const version = new URLSearchParams(location.search).get('version')
+    const query = version === null ? '' : `?${new URLSearchParams({ version })}`
+    url.hash = `launch=${encodeURIComponent(location.pathname + query + location.hash)}`
+    return url.href
   }
 </script>
 
-<svelte:window onpagehide={() => close()} />
+<svelte:window onpagehide={() => close()} onbeforeunload={event => { if (dirty) event.preventDefault() }} />
 
 <section>
   <header>
     <Button label="Back to artifact" variant="secondary" onclick={() => navigate(`/artifacts/${id}`)} />
     {#if launch}
       <span>Build {launch.buildId}</span>
-      <Button label="Close" variant="secondary" onclick={() => close()} />
+      <Button label="Close" variant="secondary" onclick={() => { if (!dirty || confirm('Discard unsaved changes?')) close() }} />
     {/if}
   </header>
   {#if launch}
     {#key launch.launchId}
       <iframe title="Launched artifact" sandbox="allow-scripts allow-same-origin allow-forms"
-        referrerpolicy="origin" src={launch.iframeUrl} use:connect={launch}></iframe>
+        referrerpolicy="origin" src={initialUrl(launch.iframeUrl)} use:connect={launch}></iframe>
     {/key}
   {:else if error}
     <div><p role="alert">{error}</p><Button label="Relaunch" onclick={() => attempt++} /></div>

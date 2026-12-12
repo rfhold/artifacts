@@ -1,4 +1,4 @@
-import { mcp, notifications, disconnect } from './sdk.js'
+import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
 
 const frame = document.querySelector('iframe')
 const url = new URL(location.href)
@@ -50,10 +50,30 @@ try {
         event.data?.type !== 'bridge.ready') return
     window.removeEventListener('message', initialize)
     const { port1, port2 } = new MessageChannel()
+    let dirty = false
+    const beforeUnload = event => { if (dirty) event.preventDefault() }
+    window.addEventListener('beforeunload', beforeUnload)
+    const sync = () => port1.postMessage({ type: 'navigation.change', route: readRoute(location) })
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
     port1.onmessage = ({ data }) => {
       if (data.type === 'bridge.close') {
         for (const job of jobs.values()) job.abort()
+        window.removeEventListener('popstate', sync)
+        window.removeEventListener('hashchange', sync)
+        window.removeEventListener('beforeunload', beforeUnload)
         port1.close()
+      } else if (data.type === 'navigation.dirty') {
+        dirty = data.dirty === true
+      } else if (data.type === 'navigation.sync') {
+        if (data.route !== readRoute(location)) sync()
+      } else if (data.type === 'navigation.go' && typeof data.replace === 'boolean') {
+        try {
+          const next = routeURL(data.route, location.origin, location.search)
+          if (location.href === next.href) return
+          if (data.replace) history.replaceState(null, '', next)
+          else history.pushState(null, '', next)
+        } catch { sync() }
       } else void handle(port1, data)
     }
     frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers() }, '*', [port2])

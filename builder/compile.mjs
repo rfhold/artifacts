@@ -16,9 +16,12 @@ const bridge = join(shell, '../bridge/index.mjs')
 process.chdir(shell)
 const require = createRequire(join(shell, 'package.json'))
 const { build } = require('vite')
-const framework = solid
-  ? require('vite-plugin-solid')({ babel: { inputSourceMap: false } })
-  : require('@sveltejs/vite-plugin-svelte').svelte({ configFile: false, emitCss: false })
+const svelte = require('@sveltejs/vite-plugin-svelte').svelte({
+  configFile: false,
+  emitCss: false,
+  ...(solid && { exclude: /\/\.artifacts\// }),
+})
+const framework = solid && require('vite-plugin-solid')({ babel: { inputSourceMap: false } })
 const main = join(shell, solid ? 'main.tsx' : 'main.ts')
 const starter = solid ? './App' : './App.svelte'
 const runtime = solid
@@ -105,6 +108,9 @@ const graph = {
     if (!owner) return
     if (source === '\0vite/preload-helper.js') return
     if (source === 'shell:bridge') return bridge
+    if (source === 'shell:navigation') return join(shell, '../bridge/navigation.mjs')
+    if (source === 'shell:editor') return join(shell, solid ? 'editor.tsx' : 'editor.ts')
+    if (source === 'shell:config') return '\0shell:config'
     if (source.startsWith('artifact:')) return resolveArtifact(owner.key, source)
     if (source.startsWith('./') || source.startsWith('../')) {
       return resolveFile(owner.key, posix.join(posix.dirname(owner.file), source), true)
@@ -113,6 +119,10 @@ const graph = {
     throw new Error(`Unsupported import in ${owner.file}: ${source}`)
   },
   async load(id) {
+    if (id === '\0shell:config') {
+      const json = JSON.stringify(modules[root].config ?? {})
+      return `export const config = JSON.parse(${JSON.stringify(json)})`
+    }
     if (library && id === main) {
       return `import * as library from "${starter}"
         const title = document.createElement('h1')
@@ -165,6 +175,6 @@ await build({
   configFile: false,
   envDir: false,
   publicDir: false,
-  plugins: [graph, framework, checkImports],
+  plugins: [graph, framework, svelte, checkImports],
   build: { outDir: join(workspace, 'dist'), emptyOutDir: false },
 })

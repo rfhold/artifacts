@@ -16,7 +16,8 @@ type Request = {
   stream: boolean
 }
 
-export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactResponse, onClose: () => void) {
+export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactResponse, onClose: () => void,
+  onDirty?: (dirty: boolean) => void, onRoute?: () => void) {
   const origin = new URL(launch.iframeUrl).origin
   const servers = launch.bindings.map(binding => binding.alias)
   const scope = ['bridge', launch.launchId]
@@ -25,6 +26,32 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
   let initialized = false
   let generation = 0
   let loaded = false
+  const prefix = location.pathname.match(/^\/launch\/[^/]+/)?.[0]
+  const search = location.search
+
+  function currentRoute() {
+    if (!prefix || location.search !== search ||
+        (location.pathname !== prefix && !location.pathname.startsWith(`${prefix}/`))) return
+    return (location.pathname.slice(prefix.length) || '/') + location.hash
+  }
+
+  function syncRoute() {
+    const route = currentRoute()
+    if (route) port?.postMessage({ type: 'navigation.change', route })
+  }
+
+  function navigate(route: unknown, replace: unknown) {
+    const current = currentRoute()
+    if (!prefix || !current || typeof route !== 'string' || typeof replace !== 'boolean' ||
+        !route.startsWith('/') || route.startsWith('//')) return
+    const url = new URL(location.origin + prefix + route)
+    if (!url.pathname.startsWith(`${prefix}/`) || url.search ||
+        url.pathname.slice(prefix.length) + url.hash !== route || current === route) return
+    url.search = search
+    if (replace) history.replaceState(null, '', url)
+    else history.pushState(null, '', url)
+    onRoute?.()
+  }
 
   function onLoad() {
     if (loaded) onClose()
@@ -83,7 +110,11 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
   function receive({ data }: MessageEvent) {
     if (data?.type === 'bridge.close') return onClose()
     if (data?.type === 'bridge.initialized') initialized = true
-    if (!initialized || !Number.isSafeInteger(data?.id)) return
+    if (!initialized) return
+    if (data?.type === 'navigation.dirty') return onDirty?.(data.dirty === true)
+    if (data?.type === 'navigation.sync' && data.route !== currentRoute()) return syncRoute()
+    if (data?.type === 'navigation.go') return navigate(data.route, data.replace)
+    if (!Number.isSafeInteger(data?.id)) return
     if (data.type === 'cancel') calls.get(data.id)?.abort()
     if (data.type === 'request' && !calls.has(data.id)) void dispatch(data)
   }
@@ -100,10 +131,14 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
   }
 
   window.addEventListener('message', handshake)
+  window.addEventListener('popstate', syncRoute)
+  window.addEventListener('hashchange', syncRoute)
   frame.addEventListener('load', onLoad)
   return () => {
     frame.removeEventListener('load', onLoad)
     window.removeEventListener('message', handshake)
+    window.removeEventListener('popstate', syncRoute)
+    window.removeEventListener('hashchange', syncRoute)
     port?.postMessage({ type: 'bridge.close' })
     port?.close()
     for (const call of calls.values()) call.abort()
