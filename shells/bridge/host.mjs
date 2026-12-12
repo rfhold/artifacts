@@ -2,6 +2,7 @@ import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
 
 const frame = document.querySelector('iframe')
 const notice = document.querySelector('#account')
+const initialNotice = notice?.querySelector('span').textContent
 if (notice) notice.querySelector('button').onclick = () => notice.classList.add('compact')
 const account = document.querySelector('a[href="/_pwa/sign-in"],a[href="/_pwa/review"]')
 function syncAccount() {
@@ -104,11 +105,14 @@ function watchUpdates() {
         notice.dataset.review = 'required'
         notice.querySelector('span').textContent = 'Access needs review'
         notice.classList.remove('compact')
+        notice.hidden = false
       }
     } else if ([401, 403].includes(response.status)) location.reload()
     else if (response.ok && notice?.dataset.review) {
       delete notice.dataset.review
-      notice.classList.add('compact')
+      notice.hidden = !initialNotice
+      notice.querySelector('span').textContent = initialNotice
+      notice.classList.remove('compact')
     }
     if (!response.ok) throw Error('Update unavailable')
     return response

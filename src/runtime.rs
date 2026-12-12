@@ -63,7 +63,7 @@ const ACCOUNT_STYLE: &str = r#"
 #account a{position:static;white-space:nowrap;font-weight:600;text-decoration:none;padding:10px 14px;background:white;color:#162235;border-radius:8px}
 #account button{background:none;color:inherit;font-size:22px;cursor:pointer;border:0;width:40px;height:44px}
 #account.compact{padding:0}#account.compact :is(span,button){display:none}#account.compact a{border:1px solid #aaa}
-body:has(#update:not([hidden])) #account{display:none}
+#account[hidden],body:has(#update:not([hidden])) #account{display:none}
 "#;
 
 fn account_status(message: &str, guest: bool) -> String {
@@ -72,9 +72,9 @@ fn account_status(message: &str, guest: bool) -> String {
     } else {
         ("review", "Review access")
     };
-    let class = if message.is_empty() { "compact" } else { "" };
+    let hidden = if message.is_empty() { "hidden" } else { "" };
     format!(
-        r#"<aside id="account" class="{class}" aria-label="Account"><span role="status">{message}</span><a href="/_pwa/{path}">{label}</a><button aria-label="Dismiss reminder" type="button">×</button></aside>"#
+        r#"<aside id="account" {hidden} aria-label="Account"><span role="status">{message}</span><a href="/_pwa/{path}">{label}</a><button aria-label="Dismiss reminder" type="button">×</button></aside>"#
     )
 }
 

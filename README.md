@@ -116,7 +116,8 @@ return to the current app route. On the consent page, check each action,
 destination and purpose. Use **Connect** for any required MCP account you
 haven’t authorized. After each server returns, review the remaining requests
 and choose **Allow** or **Deny**. Connecting a server does not approve the app.
-After approval, **Review access** shows the approval time in UTC. If the app
+After approval, the shell hides **Review access**. The approval time remains
+available in UTC on the app’s consent page. If the app
 needs another review, the shell shows a reminder. An open app stays on its
 current page, and a new launch waits for approval before loading app code.
 
