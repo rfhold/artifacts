@@ -23,6 +23,7 @@ fn fingerprint(path: &Path, hash: &mut Sha256) {
 }
 
 fn main() -> std::io::Result<()> {
+    bundle_skills()?;
     for shell in ["solid-v0", "svelte-v0"] {
         let mut hash = Sha256::new();
         for path in [
@@ -78,4 +79,106 @@ fn main() -> std::io::Result<()> {
             ],
             &["proto"],
         )
+}
+
+fn bundle_skills() -> std::io::Result<()> {
+    use std::io::Error;
+    let root = Path::new(".agents/skills");
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut bundles = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        let main = dir.join("SKILL.md");
+        if !main.is_file() || main.is_symlink() {
+            continue;
+        }
+        let source = fs::read_to_string(&main)?.replace("\r\n", "\n");
+        let (yaml, body) = source
+            .strip_prefix("---\n")
+            .and_then(|text| text.split_once("\n---\n"))
+            .unwrap_or_else(|| panic!("Missing skill frontmatter: {}", main.display()));
+        let meta: serde_json::Value =
+            serde_yaml_ng::from_str(yaml).unwrap_or_else(|e| panic!("{}: {e}", main.display()));
+        if meta["metadata"]["bundled"].as_str() != Some("true") {
+            continue;
+        }
+        let name = dir.file_name().unwrap().to_str().unwrap();
+        assert!(
+            meta["name"] == name
+                && (1..=64).contains(&name.len())
+                && name.split('-').all(|part| !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+                && meta["description"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 1024)
+                && !body.trim().is_empty(),
+            "Invalid bundled skill: {name}"
+        );
+        let mut pending = vec![dir.clone()];
+        let mut files = Vec::new();
+        let mut bytes = 0;
+        while let Some(folder) = pending.pop() {
+            for item in fs::read_dir(folder)? {
+                let item = item?;
+                let path = item.path();
+                let kind = item.file_type()?;
+                let segment = item.file_name();
+                let segment = segment.to_str().unwrap();
+                if segment.starts_with('.')
+                    || !segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                {
+                    return Err(Error::other(format!(
+                        "Unsupported skill path: {}",
+                        path.display()
+                    )));
+                }
+                if kind.is_dir() {
+                    pending.push(path);
+                } else if kind.is_file() {
+                    bytes += item.metadata()?.len();
+                    assert!(
+                        files.len() < 512 && bytes <= 16 * 1024 * 1024,
+                        "Skill too large: {name}"
+                    );
+                    let uri = format!(
+                        "skill://{}",
+                        path.strip_prefix(root)
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .replace('\\', "/")
+                    );
+                    files.push(format!(
+                        "({uri:?}, include_bytes!({:?}) as &[u8])",
+                        path.canonicalize()?
+                    ));
+                } else {
+                    return Err(Error::other(format!(
+                        "Expected regular skill file: {}",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        files.sort();
+        bundles.push(format!(
+            "Bundle {{ frontmatter: {:?}, files: &[{}] }}",
+            meta.to_string(),
+            files.join(",\n")
+        ));
+    }
+    bundles.sort();
+    let out = std::env::var_os("OUT_DIR").unwrap();
+    fs::write(
+        Path::new(&out).join("skills.rs"),
+        format!("&[{}]", bundles.join(",\n")),
+    )
 }

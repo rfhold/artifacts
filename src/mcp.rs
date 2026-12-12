@@ -15,6 +15,7 @@ use std::time::Duration;
 
 mod management;
 mod scope;
+mod skills;
 
 #[derive(PartialEq)]
 struct Agent {
@@ -139,7 +140,44 @@ impl Artifacts {
 
 impl ServerHandler for Artifacts {
     fn get_info(&self) -> ServerConfig {
-        catalog::info()
+        let mut info = catalog::info();
+        if !skills::catalog().is_empty() {
+            info.capabilities.extensions = ServerCapabilities::builder()
+                .enable_skills()
+                .build()
+                .extensions;
+        }
+        info
+    }
+
+    async fn list_skills(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        Agent::authenticate(&self.storage, &ctx).await?;
+        if params.and_then(|p| p.cursor).is_some() {
+            return Err(ErrorData::invalid_params("Unknown skill cursor", None));
+        }
+        let mut page = ListSkillsResult::with_all_items(skills::catalog().to_vec());
+        page.cache_scope = Some(CacheScope::Private);
+        page.ttl_ms = Some(0);
+        Ok(page)
+    }
+
+    async fn get_skill(
+        &self,
+        params: GetSkillRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        Agent::authenticate(&self.storage, &ctx).await?;
+        let skill = skills::catalog()
+            .iter()
+            .find(|s| s.uri == params.uri)
+            .ok_or_else(|| ErrorData::invalid_params("Unknown skill", None))?;
+        Ok(GetSkillResult::new(skill.clone())
+            .with_cache_scope(CacheScope::Private)
+            .with_ttl_ms(0))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -187,6 +225,10 @@ impl ServerHandler for Artifacts {
         params: ReadResourceRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        if params.uri.starts_with("skill://") {
+            Agent::authenticate(&self.storage, &ctx).await?;
+            return skills::read(&params.uri).map(Into::into);
+        }
         self.dispatch::<ReadResourceResult>(&ctx, "resources/read", json!(params))
             .await
             .map(Into::into)

@@ -164,6 +164,23 @@ These tools run only through authenticated MCP. Consent remains a browser action
 The agent acts as the approving user within those scopes. Rotate refresh
 tokens on every use. Review or revoke grants at `/oauth/grants`.
 
+## Authoring skill over MCP
+
+Clients supporting the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+can discover [authoring-artifacts](.agents/skills/authoring-artifacts/SKILL.md).
+Use `skills/list` or `skills/get` with `skill://authoring-artifacts/SKILL.md`,
+then `resources/read` for the entry and references named in its manifest.
+All authenticated MCP clients can read this static guidance. Tools and app
+data still require their own scopes and grants.
+
+To bundle another skill, create `.agents/skills/<name>/SKILL.md`. Match the
+folder name in frontmatter, supply a description and set `bundled` under
+`metadata` to the string `"true"`. Rebuild the server. The entire opted-in
+directory ships, including supporting files. Use only shareable content,
+regular files and simple ASCII names (letters, digits, dots, `_` and `-`).
+Hidden paths and symlinks inside a bundle fail the build. Keep each skill
+within 512 files and 16 MiB. Other skills stay local.
+
 ## Build and publish
 
 1. In [Origins](http://localhost:8080/origins), add `http://blog.localhost:8081`.

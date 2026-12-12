@@ -41,6 +41,7 @@ FROM rust:1.98-trixie AS server
 RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs Dockerfile ./
+COPY .agents/skills .agents/skills
 COPY proto proto
 COPY packages/editor packages/editor
 COPY shells shells
