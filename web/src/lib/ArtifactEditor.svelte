@@ -11,7 +11,9 @@
   import { listOrigins, artifacts as client } from './persistence'
   import Builds from './Builds.svelte'
   import Modules from './Modules.svelte'
+  import { get } from './access'
   import Bindings from './Bindings.svelte'
+  import Sharing from './Sharing.svelte'
 
   let { artifact, artifacts, shells, updated, navigate, dirty = $bindable() }: {
     artifact?: Artifact
@@ -32,6 +34,11 @@
   let settings = $state(untrack(() => !number))
   let busy = $state(false)
   let error = $state('')
+  let sharedImports = $state.raw<Artifact[]>([])
+  let available = $derived([...artifacts, ...sharedImports].filter(a => a.id !== artifact?.id))
+  get<{ artifacts: Artifact[] }>('/access/imports')
+    .then(result => sharedImports = result.artifacts)
+    .catch(() => error = 'Could not load shared imports.')
   let origins = $state.raw<Origin[]>([])
   let originError = $state(false)
   let originId = $state(untrack(() => artifact?.originId ?? ''))
@@ -138,7 +145,7 @@
     }
     const imports = Object.fromEntries(aliases.map((key, i) => {
       const pin = { artifactId: ids[i], version: Number(pins[i]) }
-      const requirements = artifacts.find(a => a.id === pin.artifactId)?.versions[pin.version - 1]?.requirements
+      const requirements = available.find(a => a.id === pin.artifactId)?.versions[pin.version - 1]?.requirements
       if (!requirements || !Object.keys(requirements).length) return [key, pin]
       const bindings = Object.fromEntries(Object.keys(requirements).map(slot => [slot, field(`store:${i}:${slot}`)]))
       return [key, { ...pin, requirements, bindings }]
@@ -152,6 +159,19 @@
     }
     const exports = Object.fromEntries(names.map((key, i) => [key, targets[i]]))
     const bindings = JSON.parse(field('bindings'))
+    const accessAliases = values('accessAlias')
+    const purposes = data.getAll('purpose').map(String)
+    if (new Set(accessAliases).size !== accessAliases.length || accessAliases.some((alias, i) => !alias || !purposes[i]?.trim())) {
+      error = 'Give each binding and imported store a unique alias and a purpose.'
+      return
+    }
+    const selected = values('publicAccess')
+    const previous = version?.access?.publicAccess ?? []
+    const access = {
+      ...version?.access,
+      purposes: Object.fromEntries(accessAliases.map((alias, i) => [alias, purposes[i]])),
+      publicAccess: [...previous.filter(alias => selected.includes(alias)), ...selected.filter(alias => !previous.includes(alias))],
+    }
     let config: Record<string, unknown>
     try {
       config = JSON.parse(configText)
@@ -168,7 +188,7 @@
       enabled: true, name: field('appName') || field('title'), shortName: field('shortName') || undefined,
       display: field('display'),
     } : undefined
-    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), requirements, imports, exports, bindings, config, appearance, pwa }
+    const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), requirements, imports, exports, bindings, access, config, appearance, pwa }
     if (!shell || !shell.entryExtensions.some(ext => fields.entry.endsWith(ext))) {
       error = shell ? `Entry must end in ${shell.entryExtensions.join(' or ')}.` : 'Choose a shell.'
       return
@@ -204,6 +224,7 @@
     </label>
     <span>{artifact.promoted ? `Promoted v${artifact.promoted}` : 'Not promoted'}</span>
     <Button label="Settings" variant="secondary" onclick={() => select(number, version?.entry, true)} />
+    <Sharing kind="artifact" id={artifact.id} disabled={busy} />
     {#if origin && artifact.promoted && artifact.versions[artifact.promoted - 1]?.pwa?.enabled}
       <a href={origin}>Open PWA</a>
     {/if}
@@ -289,7 +310,7 @@
         <small>Install the promoted app directly from its URL on HTTPS or localhost.</small>
       </fieldset>
       {#if artifact && origin}
-        <small>Anyone who opens {origin} can use the promoted version’s bindings. Resetting clears browser sessions and notification rules.</small>
+        <small>Access rules apply to the promoted version at {origin}. A reset clears browser sessions and notification rules.</small>
         <Button label="Reset browser sessions" variant="secondary" onclick={resetBrowsers} />
       {/if}
       <details>
@@ -298,7 +319,7 @@
         <FileEditor path="config.json" label="Configuration" bind:value={configText} onchange={changed} />
       </details>
       <Bindings {version} {changed} />
-      <Modules artifacts={artifacts.filter(a => a.id !== artifact?.id)} {version} {changed} />
+      <Modules artifacts={available} {version} {changed} />
       <footer>
         {#if artifact}
           <Button variant="danger" label="Delete artifact" disabled={busy}

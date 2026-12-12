@@ -2,13 +2,14 @@
   import { onMount } from 'svelte'
   import { Database, FolderTree, Plus, Table2 } from '@lucide/svelte'
   import { Button, TextField } from '../ui'
+  import Sharing from '../Sharing.svelte'
   import ItemTree from './ItemTree.svelte'
   import ItemEditor from './ItemEditor.svelte'
   import SchemaEditor from './SchemaEditor.svelte'
   import Records from './Records.svelte'
   import { schemaFor } from './schema'
   import './relational.css'
-  import { commit, load, type Store, type Item } from './storage'
+  import { commit, load, loadItems, type Store, type Item } from './storage'
 
   let { path, navigate, dirty = $bindable() }: {
     path: string; navigate: (path: string) => void; dirty: boolean
@@ -31,6 +32,21 @@
     load().then(result => stores = result).catch(() => error = 'Could not load stores.')
   })
 
+  $effect(() => {
+    const target = store
+    if (creating || !target || target.loadedItems) return
+    let disposed = false
+    selected = undefined
+    designing = false
+    error = ''
+    loadItems(target).then(loaded => {
+      if (!disposed) stores = stores?.map(s => s === target ? loaded : { ...s, loadedItems: undefined, items: [] })
+    }).catch(reason => {
+      if (!disposed) error = String(reason)
+    })
+    return () => { disposed = true }
+  })
+
   function select(item?: Item) {
     if (dirty && !confirm('Discard unsaved changes?')) return false
     dirty = false
@@ -48,7 +64,7 @@
       designing = false
       editorVersion++
       dirty = false
-      selected = item
+      selected = stores.find(s => s.id === next.id)?.items.find(i => i.path === item?.path)
       name = ''
       if (remove) navigate('/stores')
       else if (!next.revision) navigate(`/stores/${next.id}`)
@@ -71,6 +87,9 @@
 <div class="heading">
   <h1>Data stores</h1>
   {#if !creating}
+    {#if store}
+      <Sharing kind="store" id={store.id} disabled={busy || dirty} saved={() => location.reload()} />
+    {/if}
     <Button label="New store" icon={Plus} disabled={busy} onclick={() => select() && navigate('/stores/new')} />
   {/if}
 </div>
@@ -110,7 +129,9 @@
           {/each}
         </select>
       </label>
-      {#if schema}
+      {#if !store.loadedItems}
+        {#if !error}<p>Loading items…</p>{/if}
+      {:else if schema}
         <div class="actions">
           <h2>Collections</h2>
           <Button label="Edit schema" variant="secondary" disabled={busy}
@@ -138,11 +159,12 @@
         {/if}
       </div>
       {/if}
-      {#if !store.items.length}
+      {#if store.loadedItems && !store.items.length}
         <Button label="Delete store" variant="danger" disabled={busy}
           onclick={() => { if (store && confirm(`Delete ${store.name}?`)) void write(store, undefined, true) }} />
       {/if}
     </aside>
+    {#if store.loadedItems}
     {#key editorVersion}
       {#if schema && (designing || !collection)}
         <SchemaEditor {store} {schema} {busy} bind:dirty cancel={() => { if (select()) designing = false }}
@@ -154,6 +176,7 @@
         <ItemEditor items={store.items} item={selected} save={edit} remove={() => edit()} {busy} bind:dirty />
       {/if}
     {/key}
+    {/if}
   </section>
 {/if}
 

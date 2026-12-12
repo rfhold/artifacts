@@ -61,7 +61,7 @@ fn main() -> std::io::Result<()> {
         config = config.field_attribute(field, "#[serde(flatten)]");
     }
     config
-        .type_attribute(".artifacts.v1.Binding","#[derive(serde::Deserialize)] #[serde(default, deny_unknown_fields, rename_all=\"camelCase\")]")
+        .type_attribute(".artifacts.v1.Binding","#[derive(serde::Serialize, serde::Deserialize)] #[serde(default, deny_unknown_fields, rename_all=\"camelCase\")]")
         .field_attribute(".artifacts.v1.ObjectInfo.updated_at","#[serde(skip)]")
         .field_attribute(".artifacts.v1.ListRelatedRecordsRequest.limit","#[serde(default)]")
         .field_attribute(".artifacts.v1.ListRelatedRecordsRequest.cursor","#[serde(default)]")

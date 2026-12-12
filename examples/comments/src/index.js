@@ -1,6 +1,6 @@
 import { context } from 'shell:context'
 import { navigation } from 'shell:navigation'
-import { conversations, matches, message, threadRoute, timestamp } from './threads.js'
+import { conversations, matches, threadRoute, timestamp, uuid } from './threads.js'
 import { styles } from './styles.js'
 
 function node(tag, text, className = '') {
@@ -11,15 +11,6 @@ function node(tag, text, className = '') {
 }
 
 const anchorKey = (resource, anchor) => JSON.stringify([resource, anchor])
-
-function uuid() {
-  if (crypto.randomUUID) return crypto.randomUUID()
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
 
 export function createComments({ binding = 'comments' } = {}) {
   const store = context.store(binding, 'conversations')
@@ -34,7 +25,10 @@ export function createComments({ binding = 'comments' } = {}) {
       <div class="filters"><select aria-label="Thread status"><option>Open</option><option>Resolved</option><option>All</option></select><small></small></div>
       <div class="content"></div>
       <form>
-        <input maxlength="60" autocomplete="nickname" aria-label="Display name" placeholder="Display name (optional)">
+        <select class="visibility" aria-label="Thread visibility">
+          <option value="private">Private · Only you</option>
+          <option value="shared">Shared · All store participants</option>
+        </select>
         <textarea required rows="3" maxlength="4000" aria-label="Comment"></textarea>
         <footer><button type="button" class="resolve"></button><button class="submit"></button></footer>
       </form>
@@ -60,7 +54,7 @@ export function createComments({ binding = 'comments' } = {}) {
   const db = conversations({ ...store, artifactId: context.artifactId }, rows => {
     loading = false
     threads = rows
-    if (active) active = rows.find(row => row.id === active.id) || active
+    if (active) active = rows.find(row => row.id === active.id) ?? (active.revision ? undefined : active)
     sync()
     tryJump()
     render()
@@ -76,6 +70,7 @@ export function createComments({ binding = 'comments' } = {}) {
     $('.back').hidden = !active
     $('.filters').hidden = !!active
     $('form').hidden = !active
+    $('.visibility').hidden = !!active?.revision
     $('.resolve').hidden = !active?.revision
     $('.resolve').textContent = active?.resolved ? 'Reopen' : 'Resolve'
     $('.submit').textContent = active?.revision ? 'Reply' : 'Post comment'
@@ -87,7 +82,8 @@ export function createComments({ binding = 'comments' } = {}) {
     const status = $('select').value
     const rows = active ? [active] : threads.filter(t => matches(t, filter) &&
       (status === 'All' || t.resolved === (status === 'Resolved')))
-    const next = JSON.stringify([active?.id, rows.map(t => [t.id, t.revision]), filter, status, loading])
+    const next = JSON.stringify([active?.id, rows.map(t => [t.id, t.revision,
+      t.messages.map(m => [m.id, m.revision])]), filter, status, loading])
     if (next === fingerprint) return
     fingerprint = next
     content.replaceChildren()
@@ -97,13 +93,19 @@ export function createComments({ binding = 'comments' } = {}) {
       for (const t of rows) {
         const button = node('button', '', 'card')
         const last = t.messages.at(-1)
-        button.append(node('small', `${t.title} · ${t.resolved ? 'Resolved' : 'Open'} · ${t.messages.length}`),
+        button.append(node('small', `${t.title} · ${t.visibility} · ${t.resolved ? 'Resolved' : 'Open'} · ${t.messages.length}`),
           node('blockquote', t.excerpt), node('strong', last.author), node('span', last.body))
         button.onclick = () => jump(t)
         content.append(button)
       }
     } else {
       content.append(node('small', active.title), node('blockquote', active.excerpt))
+      if (active.revision) {
+        const start = node('button', 'New thread here')
+        start.onclick = () => show({ ...active, id: `${context.artifactId}:${uuid()}`,
+          messages: [], revision: undefined, authorId: undefined, visibility: 'private', resolved: false })
+        content.append(node('small', `${active.visibility} · ${active.authorId} `), start)
+      }
       for (const m of active.messages) {
         const entry = node('article', '')
         entry.append(node('strong', m.author), node('small', timestamp(m.at)), node('p', m.body))
@@ -115,7 +117,10 @@ export function createComments({ binding = 'comments' } = {}) {
 
   function show(thread) {
     if (panel.hidden) returnFocus = shadow.activeElement || document.activeElement
-    if (thread?.id !== active?.id) textarea.value = ''
+    if (thread?.id !== active?.id) {
+      textarea.value = ''
+      $('.visibility').value = 'private'
+    }
     active = thread
     panel.hidden = false
     writeError = ''
@@ -182,20 +187,18 @@ export function createComments({ binding = 'comments' } = {}) {
     }
   })
 
-  async function save(thread, posting = false) {
+  async function save(thread, body) {
     if (busy) return
     busy = true
     writeError = ''
     render()
     try {
-      const saved = await db.save(thread)
+      await db.save(thread, body)
       if (signal.aborted) return
-      threads = [saved, ...threads.filter(t => t.id !== saved.id)]
       if (active?.id === thread.id) {
-        active = saved
-        if (posting) textarea.value = ''
+        if (!active.revision) active = undefined
+        if (body) textarea.value = ''
       }
-      sync()
     } catch (error) {
       writeError = `Could not save. Check for newer replies and retry. ${error}`
     } finally {
@@ -211,8 +214,7 @@ export function createComments({ binding = 'comments' } = {}) {
   $('form').onsubmit = event => {
     event.preventDefault()
     if (!textarea.value.trim()) return
-    const reply = message($('input').value, textarea.value)
-    save({ ...active, resolved: false, messages: [...active.messages, reply] }, true)
+    save(active.revision ? active : { ...active, visibility: $('.visibility').value }, textarea.value)
   }
   shadow.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !panel.hidden) close()
@@ -238,7 +240,7 @@ export function createComments({ binding = 'comments' } = {}) {
         origin: context.origin, id: `${context.artifactId}:${uuid()}`,
         resourceId: resource.id, title: resource.title, path: resource.path, scopes: resource.scopes ?? [],
         anchor, excerpt: target.textContent.trim().replace(/\s+/g, ' ').slice(0, 180),
-        messages: [], resolved: false,
+        messages: [], resolved: false, visibility: 'private',
       })
     }
     return pin

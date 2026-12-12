@@ -5,7 +5,7 @@ import { StorageService, DocumentKind } from '../gen/artifacts/v1/storage_pb'
 import { ArtifactService } from '../gen/artifacts/v1/artifact_pb'
 import { BridgeService } from '../gen/artifacts/v1/bridge_pb'
 import { BuildService } from '../gen/artifacts/v1/build_pb'
-import { ConnectionService } from '../gen/artifacts/v1/connection_pb'
+import { ConnectionService, type Connection } from '../gen/artifacts/v1/connection_pb'
 
 export { DocumentKind }
 const transport = createGrpcWebTransport({ baseUrl: location.origin })
@@ -15,6 +15,17 @@ export const bridge = createClient(BridgeService, transport)
 export const builds = createClient(BuildService, transport)
 export const connections = createClient(ConnectionService, transport)
 export const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+export async function listConnections() {
+  const servers: Connection[] = []
+  let cursor = ''
+  do {
+    const page = await connections.listConnections({ cursor })
+    servers.push(...page.connections)
+    cursor = page.nextCursor
+  } while (cursor)
+  return servers
+}
 
 export function listOrigins() {
   return queries.fetchQuery({

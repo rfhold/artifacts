@@ -1,5 +1,258 @@
 use super::*;
 
+fn participant(actor: &str) -> Policy {
+    Policy::new(actor,Some("manager"),&json!({
+        "roles":{
+            "collections":{
+                "topics":{"authorField":"by","visibilityField":"visibility"},
+                "posts":{"authorField":"by","parent":{"collection":"topics","field":"topic"}}
+            },
+            "grants":{"access":[
+                {"collection":"topics","scope":"all","operations":["read","create","update","delete"]},
+                {"collection":"posts","scope":"all","operations":["read","create","update","delete"],"fields":["text"]}
+            ]}
+        },
+        "assignments":{"authenticated":["access"]}
+    }),actor=="admin").unwrap()
+}
+
+fn board() -> Body {
+    let mut body = Body {
+        policy: participant("alice"),
+        ..Default::default()
+    };
+    body.set_spec(serde_json::from_value(json!({
+        "name":"Board","relational":{
+            "collections":[{"name":"topics","schemaJson":"{\"type\":\"object\"}"},
+                {"name":"posts","schemaJson":"{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\"}}}"}],
+            "relationships":[{"name":"topic","fromCollection":"posts","fromField":"topic","toCollection":"topics","cardinality":2}]
+        }
+    })).unwrap()).unwrap();
+    body
+}
+
+fn write(collection: &str, id: &str, fields: Value, revision: Option<&str>) -> Mutation {
+    serde_json::from_value(json!({"put":{"key":{"collection":collection,"id":id},"fieldsJson":fields.to_string(),"expectedRevision":revision}})).unwrap()
+}
+
+#[test]
+fn artifact_audience_gates_parent_and_child_even_after_grants_or_revocation() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../examples/comments/stores.json")).unwrap();
+    let acl = &fixture["policies"]["conversations"];
+    let policy = |actor| Policy::new(actor, Some("manager"), acl, true).unwrap();
+    let mut body = Body {
+        policy: policy("alice"),
+        ..Body::default()
+    };
+    body.set_spec(
+        serde_json::from_value(json!({
+            "name":"Discussion","relational":{"collections":[
+                {"name":"threads","schemaJson":"{\"type\":\"object\"}"},
+                {"name":"comments","schemaJson":"{\"type\":\"object\"}"}
+            ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let topic = || {
+        write(
+            "threads",
+            "a",
+            json!({"visibility":"shared","artifactId":"first"}),
+            None,
+        )
+    };
+    let reply = |id: &str, artifact: &str| {
+        write(
+            "comments",
+            id,
+            json!({"threadId":"a","artifactId":artifact}),
+            None,
+        )
+    };
+    assert!(body.apply(vec![topic()]).is_err());
+    body.policy.audience.insert("first".into());
+    let written = body.apply(vec![reply("c", "first"), topic()]).unwrap();
+    let event = json!([[],[
+        {"path":"comments/c","guard":body.item("comments/c").unwrap().guard()},
+        {"path":"threads/a","guard":body.item("threads/a").unwrap().guard()}
+    ]]);
+    assert!(body.event_visible(&json!({}), &event));
+    for actor in ["bob", "alice", "manager"] {
+        body.policy = policy(actor);
+        for (collection, id) in [("threads", "a"), ("comments", "c")] {
+            assert!(body.readable(&format!("{collection}/{id}")).is_err());
+            assert!(
+                body.find(FindRecordsRequest {
+                    collection: collection.into(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .records
+                .is_empty()
+            );
+        }
+        assert!(!body.event_visible(&json!({}), &event));
+        assert!(body.apply(vec![reply("denied", "first")]).is_err());
+        body.policy
+            .audience
+            .extend(["first".to_string(), "second".to_string()]);
+        assert!(body.readable("comments/c").is_ok());
+        assert!(
+            body.apply(vec![write(
+                "threads",
+                "a",
+                json!({"visibility":"shared","artifactId":"second"}),
+                Some(&written[1].revision)
+            )])
+            .is_err()
+        );
+    }
+    assert!(body.apply(vec![reply("mismatch", "second")]).is_err());
+}
+
+#[test]
+fn private_parent_governs_batches_lists_relations_and_history_even_for_owner() {
+    let mut body = board();
+    let written = body
+        .apply(vec![
+            write("posts", "one", json!({"topic":"a","text":"secret"}), None),
+            write("topics", "a", json!({"visibility":"private"}), None),
+            write("topics", "b", json!({"visibility":"shared"}), None),
+            write("posts", "two", json!({"topic":"b","text":"hello"}), None),
+        ])
+        .unwrap();
+    assert_eq!(
+        body.item("posts/one").unwrap().fields().unwrap()["by"],
+        "alice"
+    );
+    let history = json!([[],[
+        {"path":"posts/one","guard":body.item("posts/one").unwrap().guard()},
+        {"path":"topics/a","guard":body.item("topics/a").unwrap().guard()}
+    ]]);
+    let req: ListRelatedRecordsRequest = serde_json::from_value(
+        json!({"storeId":"board","record":written[1].key,"inverse":"posts.topic"}),
+    )
+    .unwrap();
+    assert_eq!(
+        body.related(req.clone()).unwrap().records,
+        [written[0].clone()]
+    );
+    assert!(body.event_visible(&json!({}), &history));
+    for actor in ["bob", "admin", "manager"] {
+        body.policy = participant(actor);
+        assert!(body.readable("posts/one").is_err());
+        assert!(body.related(req.clone()).is_err());
+        assert!(!body.event_visible(&json!({}), &history));
+        let page = body
+            .find(FindRecordsRequest {
+                collection: "posts".into(),
+                limit: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.records, [written[3].clone()]);
+        assert!(page.next_cursor.is_empty());
+        assert!(
+            body.apply(vec![write(
+                "topics",
+                "a",
+                json!({"visibility":"shared"}),
+                Some(&written[1].revision)
+            )])
+            .is_err()
+        );
+    }
+    body.policy = participant("alice");
+    body.apply(vec![write(
+        "topics",
+        "a",
+        json!({"visibility":"shared"}),
+        Some(&written[1].revision),
+    )])
+    .unwrap();
+    body.policy = participant("bob");
+    assert!(body.readable("posts/one").is_ok());
+    assert!(!body.event_visible(&json!({}), &history));
+    assert!(
+        body.apply(vec![write(
+            "posts",
+            "one",
+            json!({"topic":"a","extra":true}),
+            Some(&written[0].revision)
+        )])
+        .is_err()
+    );
+    assert!(
+        body.apply(vec![write(
+            "posts",
+            "one",
+            json!({"topic":"b"}),
+            Some(&written[0].revision)
+        )])
+        .is_err()
+    );
+    body.apply(vec![write(
+        "posts",
+        "one",
+        json!({"topic":"a","text":"edit"}),
+        Some(&written[0].revision),
+    )])
+    .unwrap();
+    assert_eq!(
+        body.item("posts/one").unwrap().fields().unwrap()["by"],
+        "alice"
+    );
+}
+
+#[test]
+fn rejects_spoofed_authors_and_private_replies() {
+    let mut body = board();
+    assert!(
+        body.apply(vec![write(
+            "topics",
+            "a",
+            json!({"by":"bob","visibility":"shared"}),
+            None
+        )])
+        .is_err()
+    );
+    body.apply(vec![write(
+        "topics",
+        "a",
+        json!({"visibility":"private"}),
+        None,
+    )])
+    .unwrap();
+    body.policy = participant("bob");
+    assert!(
+        body.apply(vec![write("posts", "reply", json!({"topic":"a"}), None)])
+            .is_err()
+    );
+}
+
+#[test]
+fn object_grants_isolate_visitors_and_owners() {
+    let acl = json!({"roles":{"grants":{
+        "drop":[{"prefix":"in/","operations":["create"],"scope":"all"},{"prefix":"in/","operations":["read"],"scope":"own"}],
+        "writer":[{"prefix":"in/","operations":["read","update","move","create"],"scope":"own"}]
+    }},"assignments":{"public":["drop"],"alice":["writer"],"bob":["writer"]}});
+    let role = |actor| Policy::new(actor, Some("owner"), &acl, false);
+    assert!(role("").is_err() && role("unknown").is_err());
+    let public = role("public").unwrap();
+    let alice = role("alice").unwrap();
+    assert!(public.permits(true, "in/file", "create", &public.creator(), &[]));
+    assert!(!public.permits(true, "in/file", "read", &public.creator(), &[]));
+    assert!(
+        !role("bob")
+            .unwrap()
+            .permits(true, "in/file", "update", &alice.creator(), &[])
+    );
+    assert!(alice.permits(true, "in/file", "move", &alice.creator(), &[]));
+    assert!(!alice.permits(true, "out/file", "move", &alice.creator(), &[]));
+}
+
 #[test]
 fn move_object_checks_both_paths_before_changing_the_snapshot() {
     use tonic::Code;
@@ -53,7 +306,10 @@ fn tree() -> Body {
                 "toCollection":"nodes","cardinality":3}]
         }
     })).unwrap();
-    let mut body = Body::default();
+    let mut body = Body {
+        policy: Policy::new("owner", Some("owner"), &json!({}), true).unwrap(),
+        ..Default::default()
+    };
     body.set_spec(spec).unwrap();
     assert_eq!(
         body.schema["relationships"][0]["cardinality"],

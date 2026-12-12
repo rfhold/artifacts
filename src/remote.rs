@@ -69,6 +69,7 @@ impl Peer {
         while let Some(message) = messages.next().await {
             let message = message?;
             if message.get("method").is_none() {
+                self.grant.check().await?;
                 return result(message, &id, method == "server/discover");
             }
         }
@@ -218,12 +219,13 @@ pub async fn stream(
         timed(20, peer.start(method, params, &id)).await?
     };
     Ok(Box::pin(async_stream::try_stream! {
-        let _session = peer;
         if let Some(params)=acknowledged {
+            peer.grant.check().await?;
             yield ("notifications/subscriptions/acknowledged".into(),params);
         }
         while let Some(frame) = frames.next().await {
             let message = frame?;
+            peer.grant.check().await?;
             let Some(method) = message["method"].as_str() else {
                 if let Some(cleanup) = &mut cancellation { cleanup.0 = None; }
                 result(message,&id,false)?;

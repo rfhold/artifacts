@@ -2,6 +2,9 @@ config:
   kubernetes:context: pantheon
   artifacts:namespace: artifacts
   artifacts:hostname: artifacts.holdenitdown.net
+  artifacts:authentikBaseUrl: https://auth.holdenitdown.net
+  artifacts:slug: artifacts
+  artifacts:legacySubject: "8bbf0d45f7eb2d30aaf6de1bab1ad15668e42a68306bd110615f20f9cd0768f8"
   artifacts:databaseStorageSize: 20Gi
   artifacts:storageClass: shared-fs
   artifacts:bucketStorageClass: default-bucket

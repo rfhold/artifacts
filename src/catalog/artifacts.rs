@@ -18,6 +18,8 @@ struct Grant {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
+    /// Purposes by binding alias (including dep.<import>.<slot>) and publicAccess alias list.
+    access: Option<Value>,
     imports: Option<BTreeMap<String, Pin>>,
     exports: Option<BTreeMap<String, String>>,
     requirements: Option<Requirements>,
@@ -39,6 +41,8 @@ pub(super) struct Create {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Update {
+    /// Replace purposes and publicAccess.
+    access: Option<Value>,
     imports: Option<BTreeMap<String, Pin>>,
     exports: Option<BTreeMap<String, String>>,
     requirements: Option<Requirements>,
@@ -155,6 +159,7 @@ pub(super) async fn create_artifact(storage: &Storage, input: Create) -> Output 
         .files
         .unwrap_or_else(|| [(entry.clone(), shell.starter_source)].into());
     let patch = Update {
+        access: input.access,
         imports: input.imports,
         exports: input.exports,
         requirements: input.requirements,
@@ -204,6 +209,9 @@ async fn append(storage: &Storage, input: Update, mut body: Value) -> Output {
     }
     if let Some(entry) = input.entry {
         next["entry"] = entry.into()
+    }
+    if let Some(access) = input.access {
+        next["access"] = access;
     }
     if let Some(bindings) = input.bindings {
         next["bindings"] = json!(bindings)

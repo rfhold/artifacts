@@ -94,7 +94,13 @@
         referrerpolicy="origin" src={initialUrl(launch.iframeUrl)} use:connect={launch}></iframe>
     {/key}
   {:else if error}
-    <div><p role="alert">{error}</p><Button label="Relaunch" onclick={() => attempt++} /></div>
+    {@const consent = /CONSENT_REQUIRED:([a-f0-9-]{36})/.exec(error)}
+    <div>
+      {#if consent}
+        <p><a target="_blank" rel="noopener" href={`/consent?build=${consent[1]}`}>Review access</a> before launching this version.</p>
+      {:else}<p role="alert">{error}</p>{/if}
+      <Button label="Relaunch" onclick={() => attempt++} />
+    </div>
   {:else}
     <div role="status">Launching artifact…</div>
   {/if}

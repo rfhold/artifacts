@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte'
   import { config } from 'shell:config'
-  import { conversations, message, sourceLink, timestamp } from './threads.js'
+  import { conversations, sourceLink, timestamp } from './threads.js'
 
   let db
   let threads = $state.raw([])
@@ -13,7 +13,6 @@
   let status = $state('All')
   let query = $state('')
   let selected = $state('')
-  let name = $state('')
   let drafts = $state({})
   let artifacts = $derived([...new Map(threads.map(t => [t.artifactId, t.artifactTitle]))])
   let visible = $derived(threads.filter(t =>
@@ -37,10 +36,8 @@
     busy = true
     saveError = ''
     try {
-      const saved = await db.save(replying
-        ? { ...t, messages: [...t.messages, message(name, drafts[t.id])], resolved: false }
-        : { ...t, resolved: !t.resolved })
-      threads = [saved, ...threads.filter(row => row.id !== saved.id)]
+      if (replying) await db.save(t, drafts[t.id])
+      else await db.save({ ...t, resolved: !t.resolved })
       if (replying) delete drafts[t.id]
     } catch (error) {
       saveError = `Could not save. Check for newer replies and retry. ${error}`
@@ -56,7 +53,7 @@
     <span>{threads.filter(t => !t.resolved).length} open · {threads.length} total</span>
   </header>
   <div class="filters">
-    <input type="search" bind:value={query} aria-label="Search comments" placeholder="Search comments, names or pages" />
+    <input type="search" bind:value={query} aria-label="Search comments" placeholder="Search comments, authors or pages" />
     <select aria-label="Artifact" bind:value={artifact}>
       <option value="">All artifacts</option>
       {#each artifacts as [id, title]}
@@ -76,7 +73,7 @@
         {#each visible as t (t.id)}
           {@const last = t.messages.at(-1)}
           <button aria-current={current.id === t.id} onclick={() => selected = t.id}>
-            <small>{t.artifactTitle} · {t.resolved ? 'Resolved' : 'Open'} · {t.messages.length}</small>
+            <small>{t.artifactTitle} · {t.visibility} · {t.resolved ? 'Resolved' : 'Open'} · {t.messages.length}</small>
             <strong>{t.title}</strong>
             <span>{last.author}: {last.body}</span>
           </button>
@@ -87,7 +84,7 @@
         <section aria-label="Conversation">
           <header>
             <div>
-              <small>{current.artifactTitle} · {current.resolved ? 'Resolved' : 'Open'}</small>
+              <small>{current.artifactTitle} · {current.visibility} · {current.resolved ? 'Resolved' : 'Open'}</small>
               <h2>{current.title}</h2>
             </div>
             <button disabled={busy} onclick={() => save(current, false)}>{current.resolved ? 'Reopen' : 'Resolve'}</button>
@@ -104,7 +101,6 @@
             </article>
           {/each}
           <form onsubmit={event => { event.preventDefault(); save(current, true) }}>
-            <input bind:value={name} maxlength="60" autocomplete="nickname" aria-label="Display name" placeholder="Display name (optional)" />
             <textarea rows="3" bind:value={drafts[current.id]} maxlength="4000" required
               aria-label="Reply" placeholder="Write a reply…" disabled={busy}></textarea>
             <button disabled={busy || !drafts[current.id]?.trim()}>{current.resolved ? 'Reply and reopen' : 'Reply'}</button>

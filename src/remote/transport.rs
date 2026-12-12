@@ -11,6 +11,7 @@ pub(super) struct Peer {
     http: reqwest::Client,
     url: url::Url,
     token: Option<String>,
+    pub grant: crate::oauth::GrantLease,
     session: Option<HeaderValue>,
     pub version: Option<ProtocolVersion>,
 }
@@ -63,10 +64,11 @@ fn metadata(params: &mut Value) -> Result<(), Status> {
 
 impl Peer {
     pub async fn new(oauth: &Service, id: &str) -> Result<Self, Status> {
-        let (url, token) = oauth.credentials(id).await?;
+        let (url, token, grant) = oauth.credentials(id).await?;
         Ok(Self {
             url,
             token,
+            grant,
             http: oauth.mcp_http.clone(),
             version: Some(ProtocolVersion::V_2026_07_28),
             session: None,
@@ -123,6 +125,7 @@ impl Peer {
     }
 
     pub async fn start(&mut self, method: &str, params: Value, id: &str) -> Result<Frames, Status> {
+        self.grant.check().await?;
         let response = self
             .post(method, params, Some(id))?
             .send()
@@ -139,6 +142,7 @@ impl Peer {
     }
 
     pub async fn initialized(&self) -> Result<(), Status> {
+        self.grant.check().await?;
         check(
             &self
                 .post("notifications/initialized", json!({}), None)?
@@ -149,6 +153,7 @@ impl Peer {
     }
 
     pub async fn listen(&self) -> Result<Frames, Status> {
+        self.grant.check().await?;
         let response = self
             .request(Method::GET)
             .header("accept", "text/event-stream")
@@ -160,25 +165,27 @@ impl Peer {
     }
 
     pub fn cancellation(&self, id: &str) -> Result<Cleanup, Status> {
-        Ok(Cleanup(Some(self.post(
-            "notifications/cancelled",
-            json!({"requestId":id}),
-            None,
-        )?)))
+        Ok(Cleanup(
+            Some(self.post("notifications/cancelled", json!({"requestId":id}), None)?),
+            self.grant.clone(),
+        ))
     }
 }
 
 // Dropping the response closes the HTTP stream immediately. Signal cancellation
 // separately for servers that do not observe disconnects until their next send.
-pub(super) struct Cleanup(pub Option<RequestBuilder>);
+pub(super) struct Cleanup(pub Option<RequestBuilder>, crate::oauth::GrantLease);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
         if let Some(request) = self.0.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
+            let grant = self.1.clone();
             runtime.spawn(async move {
-                let _ = request.timeout(Duration::from_secs(3)).send().await;
+                if grant.check().await.is_ok() {
+                    let _ = request.timeout(Duration::from_secs(3)).send().await;
+                }
             });
         }
     }
@@ -187,7 +194,10 @@ impl Drop for Cleanup {
 impl Drop for Peer {
     fn drop(&mut self) {
         if self.session.is_some() {
-            drop(Cleanup(Some(self.request(Method::DELETE))));
+            drop(Cleanup(
+                Some(self.request(Method::DELETE)),
+                self.grant.clone(),
+            ));
         }
     }
 }

@@ -1,8 +1,9 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import type { Version, ServerBinding } from './artifacts'
-  import { connections } from './persistence'
+  import { listConnections } from './persistence'
   import { Button } from './ui'
+  import Purpose from './Purpose.svelte'
 
   let { version, changed }: { version?: Version; changed: () => void } = $props()
   let rows = $state<ServerBinding[]>(untrack(() => structuredClone(version?.bindings ?? [])))
@@ -11,7 +12,7 @@
   const names = ['Discover', 'List tools', 'Call tools', 'List resources', 'List templates', 'Read resources',
     'Subscribe', 'List events', 'Stream events', 'List prompts', 'Get prompts', 'Complete', 'Ping']
   const split = (s: string) => s.split(',').map(item => item.trim()).filter(Boolean)
-  connections.listConnections({}).then(({ connections }) => {
+  listConnections().then(connections => {
     servers = connections.map(c => ({ id: c.id, name: c.target.value?.displayName || c.id }))
   }).catch(() => error = true)
 </script>
@@ -41,6 +42,7 @@
         </label>
         <Button label="Remove" variant="secondary" onclick={() => { rows.splice(i, 1); changed() }} />
       </header>
+      <Purpose {version} alias={row.alias} store={row.connectionId === 'artifacts'} />
       <label class="check"><input type="checkbox" checked={row.operations.length === names.length}
         onchange={e => { row.operations = e.currentTarget.checked ? names.map((_, i) => i + 1) : []; changed() }} />
         All operations
@@ -53,6 +55,9 @@
       <label>Tool names<input placeholder="All tools" value={row.tools?.join(', ')} oninput={e => row.tools = split(e.currentTarget.value)} /></label>
       <label>Resource URI prefixes<input placeholder="All resources" value={row.resourcePrefixes?.join(', ')} oninput={e => row.resourcePrefixes = split(e.currentTarget.value)} /></label>
       <small>Separate entries with commas. Blank allows all for selected operations.</small>
+      {#if row.connectionId === 'artifacts'}
+        <small>For public access, select Call tools. List only store tools and explicit prefixes such as <code>artifacts://stores/&lt;store-id&gt;/</code>.</small>
+      {/if}
     </fieldset>
   {/each}
   <input type="hidden" name="bindings" value={JSON.stringify(rows)} />

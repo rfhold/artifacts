@@ -3,7 +3,7 @@
   import { Download, Save, Upload } from '@lucide/svelte'
   import { Button, FileEditor, TextField } from '../ui'
   import type { Item } from './storage'
-  import { download as fetchFile } from '../persistence'
+  import { readFile as fetchFile } from './storage'
 
   let { items, item, save, remove, busy, saveLabel = 'Save', dirty = $bindable() }: {
     items: Item[]

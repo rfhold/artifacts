@@ -320,7 +320,7 @@ spec:
           - name: image-config
             value: '{"image":"$(tasks.manifest-server.results.image)","workerImage":"$(tasks.manifest-worker.results.image)","postgresImage":"$(tasks.manifest-postgres.results.image)"}'
           - name: authentik-enabled
-            value: 'false'
+            value: 'true'
           - name: grafana-enabled
             value: 'false'
           - name: openbao-enabled

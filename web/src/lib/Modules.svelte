@@ -3,6 +3,7 @@
   import { Button, TextField } from './ui'
   import type { Artifact, Version } from './artifacts'
   import { load, type Store } from './stores/storage'
+  import Purpose from './Purpose.svelte'
 
   let { artifacts, version, changed }: {
     artifacts: Artifact[]
@@ -74,6 +75,7 @@
               {/each}
             </select>
           </label>
+          <Purpose {version} alias={`dep.${pin.alias}.${slot}`} store />
           {#if selected && choices && !choices.some(store => store.id === selected)}
             <small>Previously selected store {selected} is unavailable or incompatible.</small>
           {/if}

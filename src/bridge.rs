@@ -267,6 +267,7 @@ impl Service {
                     None=>{launch::Lease(&db,Some(&key)).check().await?;}
                     Some(None)=>break,
                     Some(Some(item))=>{
+                        launch::Lease(&db,Some(&key)).check().await?;
                         let (name,data)=item?;
                         if name=="notifications/resources/updated" &&
                            !parse(&data)?["uri"].as_str().is_some_and(|uri|b.as_ref().is_some_and(|b|allowed(b,uri))){continue}
@@ -313,10 +314,13 @@ pub async fn listen(storage: &Storage, p: Value) -> Result<Messages, Status> {
     let ack =
         json!({"notifications":{"resourcesListChanged":changes,"resourceSubscriptions":uris}});
     let mut listener = storage.changes.subscribe();
+    let storage = storage.clone();
+    let actor = crate::access::actor();
     Ok(Box::pin(async_stream::try_stream! {
         yield ("notifications/subscriptions/acknowledged".into(),ack.to_string());
         loop{
             let path=listener.recv().await.map_err(internal)?;
+            if crate::access::as_actor(actor.clone(),catalog::call(&storage,"resources/read",json!({"uri":path}))).await.is_err(){continue}
             if changes {yield ("notifications/resources/list_changed".into(),"{}".into());}
             for uri in &uris{
                 if path==*uri || path.strip_prefix(uri).is_some_and(|s|s.starts_with('/')) || uri.strip_prefix(&path).is_some_and(|s|s.starts_with('/')){

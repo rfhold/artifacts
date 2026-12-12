@@ -10,26 +10,62 @@ import { BuildService } from './src/gen/artifacts/v1/build_pb.ts'
 import { DocumentKind, StorageService } from './src/gen/artifacts/v1/storage_pb.ts'
 import { StoreService } from './src/gen/artifacts/v1/store_pb.ts'
 
-const baseUrl = `http://localhost:${process.env.ARTIFACTS_PORT ?? 8080}`
-const transport = createGrpcWebTransport({ baseUrl })
+const cookie = process.env.ARTIFACTS_COOKIE?.trim()
+if (!cookie) throw Error('Set ARTIFACTS_COOKIE to the signed-in localhost session cookie (name=value).')
+const reviewer = process.env.ARTIFACTS_FEEDBACK_REVIEWER?.trim()
+if (['public', 'authenticated'].includes(reviewer)) throw Error('Expected an individual reviewer user ID')
+const publicFeedback = process.argv.includes('--public-feedback')
+function port(name, fallback) {
+  const value = process.env[name] ?? String(fallback)
+  if (!/^[1-9]\d{0,4}$/.test(value) || Number(value) > 65535) throw Error(`Invalid ${name}`)
+  return value
+}
+const baseUrl = new URL(`http://localhost:${port('ARTIFACTS_PORT', 8080)}`).origin
+const runtimePort = port('ARTIFACTS_RUNTIME_PORT', 8081)
+function authenticatedFetch(url, init = {}) {
+  if (new URL(url).origin !== baseUrl) throw Error('Unexpected configuration origin')
+  const headers = new Headers(init.headers)
+  headers.set('Cookie', cookie)
+  headers.set('Origin', baseUrl)
+  return fetch(url, { ...init, headers, redirect: 'error' })
+}
+async function configure(kind, id, patch) {
+  const url = `${baseUrl}/access/${kind}/${id}`
+  const current = await authenticatedFetch(url)
+  if (!current.ok) throw Error(`GET ${url}: ${current.status}`)
+  const { acl, revision } = await current.json()
+  const saved = await authenticatedFetch(url, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ acl: { ...acl, ...patch }, revision }),
+  })
+  if (!saved.ok) throw Error(`PUT ${url}: ${saved.status}`)
+}
+const transport = createGrpcWebTransport({ baseUrl, fetch: authenticatedFetch })
 const builds = createClient(BuildService, transport)
 const artifacts = createClient(ArtifactService, transport)
 const storage = createClient(StorageService, transport)
 const stores = createClient(StoreService, transport)
 const { origins } = await builds.listOrigins({})
-const { documents } = await storage.listDocuments({ kind: DocumentKind.STORE })
+const storeList = []
+let cursor = ''
+do {
+  const page = await stores.listStores({ cursor })
+  storeList.push(...page.stores)
+  cursor = page.nextCursor
+} while (cursor)
 const all = Object.values(BridgeOperation).filter(n => typeof n === 'number' && n > 0)
 const isolated = process.argv.includes('--composition')
 const prefix = isolated ? 'composition' : 'example'
 const label = isolated ? 'Composition' : 'Example'
 const pins = {}
 const upgrade = process.argv.includes('--upgrade-todo')
+if (publicFeedback && !isolated) throw Error('Use --public-feedback only with fresh --composition examples')
 if (isolated && upgrade) throw Error('Use --upgrade-todo only with the original examples')
 if (upgrade && process.argv.includes('--docs-only')) throw Error('Choose one example command')
-const originFor = slug => `http://${prefix}-${slug}.localhost:${process.env.ARTIFACTS_RUNTIME_PORT ?? 8081}`
+const originFor = slug => `http://${prefix}-${slug}.localhost:${runtimePort}`
 const { documents: installed } = await storage.listDocuments({ kind: DocumentKind.ARTIFACT })
 const assigned = slug => installed.find(d => d.id === origins.find(o => o.origin === originFor(slug))?.artifactId)
-const storeNamed = name => documents.find(d => JSON.parse(d.json).name === name)
+const storeNamed = name => storeList.find(s => s.spec.name === name)
 const originalTodo = upgrade && assigned('todo')
 if (upgrade) {
   if (!originalTodo) throw Error('Original Todo not installed')
@@ -55,6 +91,27 @@ const examples = [
   ['blog', 'Blog', 'svelte-v0', 'posts', { title: 'string', body: 'string' }],
   ['docs', 'Docs', 'svelte-v0'],
 ]
+
+const purposes = {
+  feedback: 'Read feedback and page snapshots, and save review status and notes.',
+  comments: 'Review comment threads, reply and manage their resolution.',
+  inspector: 'Explore available tools and resources, run tool calls and inspect responses and events.',
+  todo: 'Read and edit tasks and receive task changes.',
+  blog: 'Read, write and delete blog posts.',
+  docs: 'Browse, edit, move and delete documentation files and receive file changes.',
+}
+function accessFor(slug, imports) {
+  const access = { purposes: { artifacts: purposes[slug] }, publicAccess: [] }
+  if (imports?.comments) {
+    access.purposes['dep.comments.conversations'] = 'Read and start comment threads on this page, reply and manage their resolution.'
+  }
+  if (imports?.feedback) {
+    access.purposes['dep.feedback.submissions'] = 'Send your feedback message and page details to reviewers.'
+    access.purposes['dep.feedback.snapshots'] = 'Attach a snapshot of this page to your feedback.'
+    if (publicFeedback) access.publicAccess.push('dep.feedback.submissions', 'dep.feedback.snapshots')
+  }
+  return access
+}
 
 async function sources(root) {
   const files = []
@@ -83,6 +140,7 @@ for (const slug of ['comments', 'feedback']) {
   const files = await sources(root)
   if (v?.title !== title || v.shellId !== 'svelte-v0' || v.entry !== 'src/App.svelte' ||
       !isDeepStrictEqual(v.requirements, requirements) || !isDeepStrictEqual(v.config?.stores, bindings) ||
+      !isDeepStrictEqual(v.access, accessFor(slug)) ||
       !isDeepStrictEqual(v.exports, { '.': 'src/index.js' }) || Object.keys(v.imports ?? {}).length ||
       v.files.length !== files.length || files.some(({ path, data }) =>
         v.files.find(f => f.path === path)?.data.sha256 !== createHash('sha256').update(data).digest('hex')))
@@ -121,7 +179,11 @@ for (const [slug, title, shellId, collection, fields] of examples) {
     binding.resourcePrefixes = []
     for (const [slot, spec] of Object.entries(requirements)) {
       const name = `${label} ${title} · ${slot}`
-      if (documents.some(d => JSON.parse(d.json).name === name)) throw Error(`Store "${name}" already exists`)
+      if (storeNamed(name)) throw Error(`Store "${name}" already exists`)
+      const policy = manifest.policies?.[slot]
+      if (!policy) throw Error(`Missing store policy for ${name}`)
+      if (!publicFeedback) delete policy.assignments.public
+      if (slug === 'feedback' && reviewer) policy.assignments[reviewer] = ['reviewer']
       const kind = { case: spec.kind, value: {} }
       if (spec.kind === 'objects') binding.tools.push('read_object')
       else {
@@ -133,12 +195,13 @@ for (const [slug, title, shellId, collection, fields] of examples) {
         }))
       }
       const { store } = await stores.createStore({ spec: { name, kind } })
+      await configure('store', store.id, policy)
       config.stores[slot] = store.id
       binding.resourcePrefixes.push(`artifacts://stores/${store.id}/`)
     }
   } else if (slug === 'docs') {
     const name = `${label} Docs`
-    if (documents.some(d => JSON.parse(d.json).name === name)) {
+    if (storeNamed(name)) {
       throw new Error(`Store "${name}" already exists; refusing to reuse it.`)
     }
     const { store } = await stores.createStore({ spec: { name, kind: { case: 'objects', value: {} } } })
@@ -159,7 +222,7 @@ for (const [slug, title, shellId, collection, fields] of examples) {
   } else if (collection) {
     const name = `${label} ${title}`
     config = { storeName: name }
-    const retained = documents.find(d => JSON.parse(d.json).name === name)
+    const retained = storeNamed(name)
     if (!upgrade && retained) {
       throw new Error(`Store "${name}" already exists; refusing to reuse it.`)
     }
@@ -184,11 +247,14 @@ for (const [slug, title, shellId, collection, fields] of examples) {
     version.exports = { '.': 'src/index.js' }
     pins[slug] = { artifactId: id, version: 1, requirements, bindings: config.stores }
   } else if (slug !== 'inspector') version.imports = pins
+  version.access = accessFor(slug, version.imports)
   if (slug === 'todo') version.pwa = { enabled: true, name: title, themeColor: '#162235', display: 'standalone' }
   body.versions.push(version)
   const { revision } = await storage.writeDocument({
     kind: DocumentKind.ARTIFACT, id, expectedRevision: previous?.revision, json: JSON.stringify({ ...body, originId: origin.id }),
   })
+  if (slug === 'feedback' && reviewer) await configure('artifact', id, { members: { [reviewer]: 'viewer' } })
+  if (publicFeedback && version.imports?.feedback) await configure('artifact', id, { public: true })
   const { build } = await artifacts.promoteArtifactVersion({ id, versionId: String(body.versions.length), expectedRevision: String(revision) })
   for await (const { build: current } of builds.watchBuild({ id: build.id }, { timeoutMs: 120000 })) {
     if (current.status === 'failed' || current.status === 'cancelled') throw new Error(`${title}: ${current.error}`)

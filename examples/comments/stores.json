@@ -2,7 +2,7 @@
   "requirements": {
     "conversations": {
       "kind": "relational",
-      "collections": ["threads"],
+      "collections": ["threads", "comments"],
       "access": ["read", "create", "update"]
     }
   },
@@ -18,9 +18,36 @@
         "scopes": "string",
         "anchor": "string",
         "excerpt": "string",
-        "messages": "string",
+        "authorId": "string",
+        "visibility": "string",
         "resolved": "boolean",
         "updated": "string"
+      },
+      "comments": {
+        "threadId": "string",
+        "artifactId": "string",
+        "authorId": "string",
+        "legacyName": "string",
+        "body": "string",
+        "at": "string"
+      }
+    }
+  },
+  "policies": {
+    "conversations": {
+      "assignments": { "authenticated": ["participant"] },
+      "roles": {
+        "collections": {
+          "threads": { "authorField": "authorId", "visibilityField": "visibility", "artifactField": "artifactId" },
+          "comments": { "authorField": "authorId", "artifactField": "artifactId", "parent": { "collection": "threads", "field": "threadId" } }
+        },
+        "grants": {
+          "participant": [
+            { "collection": "threads", "operations": ["read", "create"], "scope": "all" },
+            { "collection": "threads", "operations": ["update"], "scope": "all", "fields": ["resolved", "updated"] },
+            { "collection": "comments", "operations": ["read", "create"], "scope": "all" }
+          ]
+        }
       }
     }
   }

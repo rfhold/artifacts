@@ -36,8 +36,9 @@ fn receiver_verifies_vapid_and_decrypts_notification() -> Result<()> {
     });
     Subscription::validate(&value)?;
     let sub = Subscription::parse(&value)?;
-    let payload = br#"{"title":"New todo","body":"Buy milk","url":"/todos/1"}"#;
-    let request = sender.request(&sub, payload)?;
+    let delivery = Uuid::new_v4();
+    let payload = serde_json::to_vec(&reference(delivery))?;
+    let request = sender.request(&sub, &payload)?;
     assert_eq!(request.headers()["content-encoding"], "aes128gcm");
     let header = request.headers()["authorization"].to_str()?;
     let (jwt, key) = header
@@ -79,9 +80,11 @@ fn receiver_verifies_vapid_and_decrypts_notification() -> Result<()> {
             .map(|p| p.to_vec())
     };
     let mut record = body[86..].to_vec();
+    let mut decoded = open(record.clone()).unwrap();
+    assert_eq!(decoded.pop(), Some(2));
     assert_eq!(
-        open(record.clone()).unwrap(),
-        [payload.as_slice(), &[2]].concat()
+        serde_json::from_slice::<Value>(&decoded)?,
+        json!({"delivery":delivery})
     );
     record[0] ^= 1;
     assert!(open(record).is_err());
@@ -122,7 +125,9 @@ async fn durable_queue() -> Result<()> {
     let db = PgPool::connect(&env::var("PUSH_FIXTURE_DATABASE_URL")?).await?;
     sqlx::raw_sql(
         "CREATE EXTENSION pgmq;
-        CREATE TABLE installations(id uuid PRIMARY KEY);
+        CREATE TABLE installations(id uuid PRIMARY KEY,owner_id text,actor text,artifact_id uuid default gen_random_uuid(),
+            origin text default 'https://app.test',secret bytea default sha256(convert_to('alice-device','UTF8')),
+            paired boolean default true,expires_at timestamptz default now()+interval '1 day');
         CREATE TABLE notification_rules(installation_id uuid, id text, connection_id text,
             definition jsonb, updated_at text default 'v1', PRIMARY KEY(installation_id,id));",
     )
@@ -131,24 +136,36 @@ async fn durable_queue() -> Result<()> {
     sqlx::raw_sql(include_str!("../../migrations/0007_push.sql"))
         .execute(&db)
         .await?;
+    sqlx::raw_sql(
+        include_str!("../../migrations/0015_notifications.sql")
+            .split_once("CREATE OR REPLACE FUNCTION")
+            .unwrap()
+            .0,
+    )
+    .execute(&db)
+    .await?;
+    sqlx::raw_sql(include_str!("../../migrations/0017_push.sql"))
+        .execute(&db)
+        .await?;
     let dir = tempfile::tempdir()?;
     let sender = Sender::load(&dir.path().join("vapid"), "mailto:admin@example.org".into())?;
     let installation = Uuid::new_v4();
-    sqlx::query("INSERT INTO installations VALUES ($1)")
+    sqlx::query("INSERT INTO installations VALUES ($1,$2,'alice')")
         .bind(installation)
+        .bind(OWNER)
         .execute(&db)
         .await?;
-    sqlx::query("INSERT INTO notification_rules VALUES ($1,'rule','artifacts','{}')")
+    sqlx::query("INSERT INTO notification_rules VALUES ($1,'rule','remote','{}')")
         .bind(installation)
         .execute(&db)
         .await?;
     let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
-    register(&db, installation, json!({
+    access::as_actor("alice".into(),register(&db, installation, json!({
         "endpoint":"https://fcm.googleapis.com/wp/fixture",
         "keys":{"p256dh":B64.encode(private.compute_public_key().unwrap()),"auth":B64.encode([7;16])}
-    })).await?;
+    }))).await?;
     let payload = json!({"title":"Hello"});
-    let allow = async |_: &PgPool, _: Uuid, _: &str| Ok(true);
+    let allow = async |_: &PgPool, _: Uuid, _: &str| Ok(access::actor() == "alice");
     for _ in 0..2 {
         enqueue(&db, installation, "rule", "v1", "1", &payload).await?;
     }
@@ -164,7 +181,7 @@ async fn durable_queue() -> Result<()> {
     )
     .fetch_one(&db)
     .await?;
-    assert_eq!(row, ("sent".to_owned(), 2, true));
+    assert_eq!(row, ("sent".to_owned(), 2, false));
     enqueue(&db, installation, "rule", "v1", "2", &payload).await?;
     assert!(
         next(
@@ -191,6 +208,105 @@ async fn durable_queue() -> Result<()> {
         .await?
     );
     enqueue(&db, installation, "rule", "v2", "4", &payload).await?;
+    sqlx::query("UPDATE installations SET actor='bob'")
+        .execute(&db)
+        .await?;
+    assert!(
+        next(
+            &db,
+            &sender,
+            async |_, _, _| unreachable!(),
+            async |_| unreachable!()
+        )
+        .await?
+    );
+    sqlx::query("UPDATE installations SET actor='alice'")
+        .execute(&db)
+        .await?;
+    sqlx::raw_sql("ALTER TABLE notification_rules ADD COLUMN cursor text;
+        CREATE TABLE store_events(seq bigint);
+        CREATE VIEW notification_authority AS SELECT r.*,r.updated_at AS generation,
+            i.owner_id,false AS visible FROM notification_rules r JOIN installations i ON i.id=r.installation_id;
+        INSERT INTO notification_rules SELECT installation_id,'second','remote','{}' FROM notification_rules;")
+        .execute(&db).await?;
+    for _ in 0..2 {
+        crate::rules::reconcile(&db).await?;
+    }
+    assert!(
+        next(
+            &db,
+            &sender,
+            async |_, _, _| unreachable!("not an app rule"),
+            async |_| Some(201)
+        )
+        .await?
+    );
+    assert!(
+        !next(&db, &sender, allow, async |_| unreachable!(
+            "duplicate notice"
+        ))
+        .await?
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM notification_deliveries
+        WHERE rule_id IS NULL AND status='sent'"
+        )
+        .fetch_one(&db)
+        .await?,
+        1
+    );
+    let notice = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM notification_deliveries WHERE rule_id IS NULL",
+    )
+    .fetch_one(&db)
+    .await?;
+    let mut headers = axum::http::HeaderMap::new();
+    let origin = "https://app.test";
+    let endpoint = "https://fcm.googleapis.com/wp/fixture";
+    assert!(
+        claim(&db, &headers, origin, notice, endpoint)
+            .await?
+            .is_none()
+    );
+    headers.insert("cookie", "__Host-artifacts-device=alice-device".parse()?);
+    assert!(
+        claim(&db, &headers, origin, notice, "https://wrong.test")
+            .await?
+            .is_none()
+    );
+    sqlx::query("UPDATE installations SET paired=false")
+        .execute(&db)
+        .await?;
+    assert!(
+        claim(&db, &headers, origin, notice, endpoint)
+            .await?
+            .is_none()
+    );
+    sqlx::query("UPDATE installations SET paired=true,actor='bob'")
+        .execute(&db)
+        .await?;
+    assert!(
+        claim(&db, &headers, origin, notice, endpoint)
+            .await?
+            .is_none()
+    );
+    sqlx::query("UPDATE installations SET actor='alice'")
+        .execute(&db)
+        .await?;
+    assert_eq!(
+        claim(&db, &headers, origin, notice, endpoint).await?,
+        Some(json!({"system":true}))
+    );
+    assert!(
+        claim(&db, &headers, origin, notice, endpoint)
+            .await?
+            .is_none()
+    );
+    sqlx::query("UPDATE notification_rules SET paused=NULL,updated_at='v2'")
+        .execute(&db)
+        .await?;
+    enqueue(&db, installation, "rule", "v2", "5", &payload).await?;
     assert!(next(&db, &sender, allow, async |_| Some(410)).await?);
     assert!(
         !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM push_subscriptions)")

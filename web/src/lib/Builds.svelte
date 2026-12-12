@@ -5,6 +5,7 @@
   import type { Build } from '../gen/artifacts/v1/build_pb'
   import BuildLogs from './BuildLogs.svelte'
   import { Button } from './ui'
+  import { warnings } from './access'
 
   let { artifact, version, origin, disabled, updated }: {
     artifact: Artifact
@@ -92,6 +93,16 @@
     busy = true
     open = true
     try {
+      if (action === 'promote') {
+        const target = artifact
+        const number = version
+        const messages = await warnings(`/notifications/impact/${target.id}/${number}`)
+        if (number !== version || target.revision !== artifact.revision || disabled) {
+          error = 'The selected version or artifact changed. Review it before promotion.'
+          return
+        }
+        if (messages.length && !confirm(`Notification changes for v${number}:\n\n${messages.join('\n')}\n\nPromote this version?`)) return
+      }
       if (action === 'preview') {
         previewWindow?.close()
         previewId = ''

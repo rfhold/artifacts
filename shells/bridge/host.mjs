@@ -8,9 +8,57 @@ window.addEventListener('message', event => {
   document.title = event.data.title.trim().slice(0, 512) || defaultTitle
 })
 const url = new URL(location.href)
-url.searchParams.set('__build', window.__artifactBuild)
+const buildId = window.__artifactBuild
+url.searchParams.set('__build', buildId)
+url.searchParams.set('__frame', window.__artifactFrame)
+window.__artifactBuild = `${buildId}.${window.__artifactDevice}`
 const jobs = new Map()
-const device = window.__installable ? { ...notifications, disconnect } : {}
+const device = window.__installable ? { ...notifications, subscribe, disconnect } : {}
+let reviewing = false
+
+async function subscribe(rule) {
+  if (reviewing) throw Error('A notification request is already open')
+  reviewing = true
+  const dialog = document.createElement('dialog')
+  try {
+    const response = await fetch('/_pwa/proposal', {
+      method: 'POST', credentials: 'same-origin', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Artifact-Build': window.__artifactBuild },
+      body: JSON.stringify(rule),
+    })
+    if (!response.ok) throw Error('Unable to review this notification request')
+    const { challenge, actor, purpose, connection, target, definition } = await response.json()
+    dialog.style.cssText = 'max-width:min(36rem,85vw);max-height:80vh;overflow:auto;overflow-wrap:anywhere'
+    const title = document.createElement('h2')
+    title.textContent = 'Allow background notifications?'
+    const description = document.createElement('p')
+    description.textContent = `${location.origin} wants to create or replace a rule for ${actor}. It can display messages even when this app is closed.`
+    const details = document.createElement('pre')
+    details.style.whiteSpace = 'pre-wrap'
+    const destination = target
+      ? { connection, endpoint: target[0], authentication: target[1], scopes: target[2] }
+      : { connection: 'Artifacts stores' }
+    details.textContent = JSON.stringify({ purpose, destination, rule: definition }, null, 2)
+      .replace(/[\u202a-\u202e\u2066-\u2069]/g, c => `\\u${c.charCodeAt().toString(16)}`)
+    const cancel = document.createElement('button')
+    cancel.textContent = 'Cancel'
+    cancel.autofocus = true
+    cancel.onclick = () => dialog.close()
+    const allow = document.createElement('button')
+    allow.textContent = 'Allow this rule'
+    allow.onclick = () => dialog.close('allow')
+    dialog.append(title, description, details, cancel, allow)
+    document.body.append(dialog)
+    const closed = new Promise(resolve => { dialog.onclose = resolve })
+    dialog.showModal()
+    await closed
+    if (dialog.returnValue !== 'allow') throw Error('Notification rule declined')
+    await notifications.subscribe({ challenge })
+  } finally {
+    dialog.remove()
+    reviewing = false
+  }
+}
 
 function watchUpdates() {
   const toast = document.querySelector('#update')
@@ -25,7 +73,11 @@ function watchUpdates() {
   }
 
   async function download(path) {
-    const response = await fetch(path, { signal: AbortSignal.timeout(60_000), redirect: 'error' })
+    const response = await fetch(path, {
+      headers: { 'X-Artifact-Device': window.__artifactDevice },
+      signal: AbortSignal.timeout(60_000), redirect: 'error',
+    })
+    if ([401, 403].includes(response.status)) location.reload()
     if (!response.ok) throw Error('Update unavailable')
     return response
   }
@@ -38,15 +90,15 @@ function watchUpdates() {
     try {
       const build = await current()
       if (build !== ready) toast.hidden = true
-      if (build === window.__artifactBuild || !/^[a-f0-9-]{36}$/.test(build)) return
+      if (build === buildId || !/^[a-f0-9-]{36}$/.test(build)) return
       if (refreshRequested === true && build === ready && !toast.hidden) return location.reload()
       if (build !== ready) {
-        const root = `/builds/${build}/`
-        const files = await (await download(root + 'manifest.json')).json()
-        for (const file of files) {
-          if (file !== 'index.html' && !file.startsWith('assets/')) continue
+        const next = await (await download('/_pwa/prefetch')).json()
+        if (next.build !== build || !/^[a-f0-9]{64}$/.test(next.frame)) return
+        for (const file of next.files) {
+          if (!file.startsWith('assets/')) continue
           const path = file.split('/').map(encodeURIComponent).join('/')
-          await (await download(root + path)).arrayBuffer()
+          await (await download(`/builds/${build}/_frame/${next.frame}/${path}`)).arrayBuffer()
         }
         if (build !== await current()) return
         ready = build
@@ -75,7 +127,7 @@ async function handle(port, data) {
   const controller = new AbortController()
   jobs.set(id, controller)
   try {
-    if (type === 'device' && Object.hasOwn(device, method)) {
+    if (type === 'device' && typeof method === 'string' && Object.hasOwn(device, method)) {
       const value = await device[method](...args)
       send({ type: 'result', resultJson: JSON.stringify(value ?? null) })
     } else if (type === 'request') {
@@ -140,7 +192,7 @@ try {
     frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers() }, '*', [port2])
   })
   frame.src = url
-  if (window.__installable) watchUpdates()
+  watchUpdates()
 } catch (error) {
   document.body.textContent = error.message
 }

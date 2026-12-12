@@ -1,4 +1,4 @@
-use crate::{bridge::Service, pwa};
+use crate::{bridge::Service, consent, pwa};
 use axum::{
     Router,
     body::Body,
@@ -11,10 +11,30 @@ use object_store::path::Path;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+const PRIVATE_ASSET: &str = "private, no-cache, must-revalidate";
+
 pub async fn serve(service: Service, listener: TcpListener) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/_pwa/{action}", get(bundle).post(pwa::handle))
         .fallback(get(bundle))
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                if !response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .is_some_and(|v| v == PRIVATE_ASSET)
+                {
+                    response
+                        .headers_mut()
+                        .insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+                }
+                response
+                    .headers_mut()
+                    .entry(header::REFERRER_POLICY)
+                    .or_insert("origin".parse().unwrap());
+                response
+            },
+        ))
         .with_state(service);
     axum::serve(listener, app).await?;
     Ok(())
@@ -45,6 +65,20 @@ async fn bundle(
 ) -> Result<Response, StatusCode> {
     let host = authority(&headers, &uri)?;
     let runtime = &service.0;
+    let query = |key: &str| {
+        url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .find(|(k, _)| k == key)
+            .map(|(_, value)| value.into_owned())
+    };
+    if uri.path() == "/_pwa/finish" {
+        return consent::finish(
+            &runtime.db,
+            &headers,
+            &host,
+            &query("code").ok_or(StatusCode::BAD_REQUEST)?,
+        )
+        .await;
+    }
     if headers.contains_key("service-worker") && uri.path() != "/_pwa/worker.js" {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -56,20 +90,31 @@ async fn bundle(
         }
         None => (None, uri.path()),
     };
+    let (asset_key, relative) = if let Some(rest) = relative.strip_prefix("_frame/") {
+        let (key, file) = rest.split_once('/').ok_or(StatusCode::BAD_REQUEST)?;
+        if !file.starts_with("assets/") {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        (Some(key), file)
+    } else {
+        (None, relative)
+    };
     let path = Path::from_url_path(relative).map_err(|_| StatusCode::BAD_REQUEST)?;
     let name = path.as_ref();
     if name.contains(['\\', '%']) {
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let (prefix, build, settings, artifact, number): (
+    let (prefix, build, settings, artifact, number,origin,origin_id): (
         String,
         Uuid,
         Option<serde_json::Value>,
         Uuid,
         i32,
+        String,
+        Uuid,
     ) = sqlx::query_as(
-        "SELECT b.output,b.id,d.body->'versions'->(b.version-1),d.id,b.version FROM origins o
+        "SELECT b.output,b.id,d.body->'versions'->(b.version-1),d.id,b.version,o.origin,o.id FROM origins o
          JOIN documents d ON d.origin_id = o.id
          LEFT JOIN promotions p ON p.artifact_id = d.id
          JOIN builds b ON b.artifact_id = d.id AND b.id = COALESCE($3::uuid, p.active)
@@ -86,6 +131,68 @@ async fn bundle(
     .ok_or(StatusCode::NOT_FOUND)?;
     let hosted = preview.is_none();
     let version = settings.ok_or(StatusCode::NOT_FOUND)?;
+    let db = &runtime.db;
+    let navigation = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.contains("text/html"))
+        && headers
+            .get("sec-fetch-dest")
+            .is_none_or(|v| v == "document");
+    if matches!(uri.path(), "/_pwa/sign-in" | "/_pwa/review") {
+        if !navigation {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let expected = if uri.path() == "/_pwa/review" {
+            Some(consent::review_actor(db, &headers, &origin, artifact).await?)
+        } else {
+            None
+        };
+        return consent::begin(db, &origin, build, false, &uri, expected.as_deref()).await;
+    }
+    let supplied = query("__frame");
+    let mut frame = asset_key.map(str::to_string).or(supplied);
+    let mut device = None;
+    let (actor, editing) = if let Some(key) = &frame {
+        let (actor, editing) = consent::frame_actor(db, &origin, build, key).await?;
+        if asset_key.is_none() && editing == hosted {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        (actor, editing)
+    } else {
+        let actor = match consent::installation(db, &headers, &origin, artifact).await? {
+            Some((id, actor)) => {
+                device = Some(id);
+                actor
+            }
+            None => "public".to_owned(),
+        };
+        (actor, !hosted)
+    };
+    if !consent::permits(db, &actor, artifact, &version, editing).await {
+        if navigation
+            && frame.is_none()
+            && !name.starts_with("assets/")
+            && !name.starts_with("_pwa/")
+        {
+            return consent::begin(db, &origin, build, !hosted, &uri, None).await;
+        }
+        if editing && frame.is_some() && asset_key.is_none() {
+            let config = crate::identity::origin();
+            return Ok(([(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; frame-ancestors {config}"))],
+                axum::response::Html(format!(r#"<!doctype html><title>Review access</title>
+                <p><a target="_blank" rel="noopener noreferrer" href="{config}/consent?build={build}">Review access in Configuration</a>, then relaunch this preview.</p>"#))).into_response());
+        }
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let public = actor == "public";
+    if matches!(uri.path(), "/_pwa/build" | "/_pwa/prefetch")
+        && headers
+            .get("x-artifact-device")
+            .is_some_and(|v| device.is_none_or(|id| v.as_bytes() != id.to_string().as_bytes()))
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let look = crate::appearance::Appearance::new(&version);
     let size = match name {
         "_pwa/32.png" => Some(32),
@@ -107,8 +214,33 @@ async fn bundle(
             .into_response());
     }
     let settings = &version["pwa"];
-    let enabled = hosted && settings["enabled"] == true;
+    let enabled = hosted && !public && settings["enabled"] == true;
     if hosted {
+        if uri.path() == "/_pwa/prefetch" {
+            let device = device.ok_or(StatusCode::UNAUTHORIZED)?;
+            if !headers.contains_key("x-artifact-device") {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let launch = pwa::launch(db, device, build, origin_id, &actor)
+                .await
+                .map_err(internal)?;
+            let files = runtime
+                .blobs
+                .get(&format!("{prefix}/manifest.json").into())
+                .await
+                .map_err(internal)?
+                .bytes()
+                .await
+                .map_err(internal)?;
+            let files: Vec<String> = serde_json::from_slice(&files).map_err(internal)?;
+            return Ok((
+                [(header::CACHE_CONTROL, "no-store")],
+                axum::Json(serde_json::json!({
+                    "build":build,"frame":consent::frame_key(launch),"files":files
+                })),
+            )
+                .into_response());
+        }
         if let Some(response) = pwa::asset(uri.path(), settings, &look, build) {
             return Ok(response);
         }
@@ -116,12 +248,38 @@ async fn bundle(
             let pin = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
                 .find(|(k, _)| k == "__build");
             if let Some((_, pin)) = pin {
-                if pin != build.to_string() {
+                if pin != build.to_string() || frame.is_none() {
                     return Err(StatusCode::CONFLICT);
                 }
             } else {
+                if frame.is_some() {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let (device, cookie) = match device {
+                    Some(id) => (id, None),
+                    None => {
+                        let (id, cookie) =
+                            consent::install(db, &actor, artifact, &origin, None).await?;
+                        (id, Some(cookie))
+                    }
+                };
+                let launch = pwa::launch(db, device, build, origin_id, &actor)
+                    .await
+                    .map_err(internal)?;
+                let key = consent::frame_key(launch);
+                let account = if public {
+                    r#"<a href="/_pwa/sign-in">Sign in</a>"#
+                } else {
+                    let paused:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM notification_rules WHERE installation_id=$1 AND paused IS NOT NULL)")
+                        .bind(device).fetch_one(db).await.map_err(internal)?;
+                    if paused {
+                        r#"<a href="/_pwa/review">Notifications paused. Review access</a>"#
+                    } else {
+                        r#"<a href="/_pwa/review">Review access</a>"#
+                    }
+                };
                 let manifest = if enabled {
-                    r#"<link rel="manifest" href="/manifest.webmanifest">"#
+                    r#"<link rel="manifest" crossorigin="use-credentials" href="/manifest.webmanifest">"#
                 } else {
                     ""
                 };
@@ -129,14 +287,18 @@ async fn bundle(
                 let background = look.background;
                 let html = format!(
                     r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
-                <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}
+                <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}a{{position:fixed;right:.4rem;bottom:.4rem;background:#fff;color:#162235;padding:.4rem;border-radius:.4rem;font-size:13px}}
                 #update{{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;background:#162235;color:white;padding:12px 16px;border-radius:12px;box-shadow:0 4px 24px #0004}}
                 #update button{{cursor:pointer;font:inherit;border:0;border-radius:6px;margin-left:8px;padding:6px 10px}}#later{{background:none;color:white}}</style>
-                <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}'</script><script type="module" src="/_pwa/host.js"></script></head>
-                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>
+                <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>
+                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>{account}
                 <div id="update" role="status" hidden>Update ready<button id="refresh">Refresh</button><button id="later">Later</button></div></body></html>"#
                 );
-                return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; frame-src 'self'")],axum::response::Html(html)).into_response());
+                let mut response=([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; frame-src 'self'")],axum::response::Html(html)).into_response();
+                if let Some(value) = cookie {
+                    response.headers_mut().insert(header::SET_COOKIE, value);
+                }
+                return Ok(response);
             }
         }
     }
@@ -162,17 +324,21 @@ async fn bundle(
     };
 
     let mime = mime_guess::from_path(file).first_or_octet_stream();
-    let cache = if !hosted && mime.essence_str() != "text/html" {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
     let body = if file == "index.html" {
+        if frame.is_none() {
+            let id:Uuid=sqlx::query_scalar("INSERT INTO launches(owner_id,build_id,origin_id,actor) VALUES($1,$2,$3,$4) RETURNING id")
+                .bind(crate::OWNER).bind(build).bind(origin_id).bind(&actor).fetch_one(db).await.map_err(internal)?;
+            frame = Some(consent::frame_key(id));
+        }
+        let key = frame.as_deref().ok_or(StatusCode::FORBIDDEN)?;
         // Vite emits relative asset URLs; anchor them at the bundle root on SPA routes.
         let bytes = object.bytes().await.map_err(internal)?;
         let html = std::str::from_utf8(&bytes).map_err(internal)?;
         let root = preview.map_or_else(|| "/".to_owned(), |id| format!("/builds/{id}/"));
-        let html = html.replace("./assets/", &format!("/builds/{build}/assets/"));
+        let html = html.replace(
+            "./assets/",
+            &format!("/builds/{build}/_frame/{key}/assets/"),
+        );
         let head = look.head(&root, build);
         let background = look.background;
         let context = serde_json::json!({
@@ -202,24 +368,37 @@ async fn bundle(
     let mut response = (
         [
             (header::CONTENT_TYPE, mime.essence_str()),
-            (header::CACHE_CONTROL, cache),
+            (header::CACHE_CONTROL, "private, no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         body,
     )
         .into_response();
     // A historical build must never inherit the promoted host's browser session.
-    response.headers_mut().insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        axum::http::HeaderValue::from_static("*"),
-    );
+    if asset_key.is_some() {
+        let etag = format!("\"{build}\"");
+        if headers
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|v| v.as_bytes() == etag.as_bytes())
+        {
+            response = StatusCode::NOT_MODIFIED.into_response();
+        }
+        response
+            .headers_mut()
+            .insert(header::ETAG, etag.parse().map_err(internal)?);
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static(PRIVATE_ASSET),
+        );
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            axum::http::HeaderValue::from_static("*"),
+        );
+    }
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        axum::http::HeaderValue::from_static(if hosted {
-            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'self'; worker-src 'none'"
-        } else {
-            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; worker-src 'none'"
-        }),
+        format!("sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; frame-ancestors {}; worker-src 'none'",
+            if hosted {"'self'".to_owned()} else {crate::identity::origin()}).parse().map_err(internal)?,
     );
     Ok(response)
 }

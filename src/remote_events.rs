@@ -1,6 +1,6 @@
 mod protocol;
 
-use crate::{Storage, launch::Lease, oauth::Service, remote, rules};
+use crate::{Storage, access, launch::Lease, oauth::Service, remote, rules};
 use anyhow::{Result, ensure};
 use futures::StreamExt;
 use protocol::Frame;
@@ -19,16 +19,22 @@ pub async fn run(storage: Storage, oauth: Service) {
     loop {
         while tasks.try_join_next().is_some() {}
         running.retain(|_, task: &mut tokio::task::AbortHandle| !task.is_finished());
-        let keys = sqlx::query_as::<_, Key>(
-            "SELECT installation_id,id FROM notification_rules WHERE connection_id <> 'artifacts'",
+        let keys = sqlx::query_as::<_, (Uuid,String,String)>(
+            "SELECT r.installation_id,r.id,i.actor FROM notification_rules r JOIN installations i ON i.id=r.installation_id
+             JOIN push_subscriptions USING(installation_id) WHERE r.connection_id <> 'artifacts' AND r.paused IS NULL
+             AND i.paired AND i.expires_at>now() AND i.actor NOT IN ('','public')",
         )
         .fetch_all(&storage.db)
         .await;
         if let Ok(keys) = keys {
-            for key in keys {
-                running
-                    .entry(key.clone())
-                    .or_insert_with(|| tasks.spawn(watch(storage.db.clone(), oauth.clone(), key)));
+            for (installation, id, actor) in keys {
+                let key = (installation, id);
+                running.entry(key.clone()).or_insert_with(|| {
+                    tasks.spawn(access::as_actor(
+                        actor,
+                        watch(storage.db.clone(), oauth.clone(), key),
+                    ))
+                });
             }
         }
         time::sleep(POLL).await;
@@ -41,19 +47,21 @@ struct Rule {
     definition: Value,
     version: String,
     revision: i32,
-    authorization: Option<String>,
+    authorization: Option<Uuid>,
 }
 
 async fn load(db: &PgPool, key: &Key) -> Result<Option<(Rule, Option<String>)>> {
     let row = sqlx::query_as(
-        "SELECT r.connection_id,r.definition,r.updated_at::text,d.revision,o.status,r.cursor
+        "SELECT r.connection_id,r.definition,r.updated_at::text,d.revision,o.grant_id,r.cursor
          FROM notification_rules r JOIN installations i ON i.id=r.installation_id
+         JOIN push_subscriptions s USING(installation_id)
          JOIN documents d ON d.owner_id=i.owner_id AND d.kind='connection' AND d.id::text=r.connection_id
-         LEFT JOIN connection_oauth o ON o.owner_id=d.owner_id AND o.connection_id=d.id
-         WHERE r.installation_id=$1 AND r.id=$2",
+         LEFT JOIN connection_oauth o ON o.owner_id=d.owner_id AND o.connection_id=d.id AND o.actor=i.actor
+         WHERE r.installation_id=$1 AND r.id=$2 AND i.actor=$3 AND r.paused IS NULL",
     )
     .bind(key.0)
     .bind(&key.1)
+    .bind(access::actor())
     .fetch_optional(db)
     .await?;
     let Some((connection, definition, version, revision, authorization, cursor)) = row else {
@@ -91,7 +99,21 @@ async fn watch(db: PgPool, oauth: Service, key: Key) {
         tokio::pin!(work);
         loop {
             tokio::select! {
-                _ = &mut work => break,
+                result = &mut work => {
+                    if let Err(error)=result
+                        && error.downcast_ref::<tonic::Status>().is_some_and(|s|s.code()==tonic::Code::Unauthenticated)
+                        && let Some(grant)=rule.authorization {
+                        // A late 401 must never invalidate a replacement grant.
+                        if let Err(error)=sqlx::query("UPDATE connection_oauth SET status='expired',grant_id=gen_random_uuid()
+                            WHERE owner_id=$1 AND actor=$2 AND connection_id::text=$3 AND grant_id=$4 AND status='authorized'")
+                            .bind(crate::OWNER).bind(access::actor()).bind(&rule.connection).bind(grant)
+                            .execute(&db).await {
+                            eprintln!("notification grant expiry: {error}");
+                        }
+                        return;
+                    }
+                    break
+                },
                 _ = time::sleep(POLL) => {
                     if !matches!(current(&db, &key, &rule).await, Ok(true)) {
                         return;

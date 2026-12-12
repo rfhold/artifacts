@@ -50,10 +50,16 @@ services:
     ports:
       - "127.0.0.1:${ARTIFACTS_PORT:-8080}:8080"
       - "127.0.0.1:${ARTIFACTS_RUNTIME_PORT:-8081}:8081"
-    environment: &environment
-      <<: *s3
-      DATABASE_URL: postgres://artifacts:artifacts@postgres/artifacts
-      AWS_ENDPOINT: http://garage:3900
+    environment:
+      <<: &environment
+        <<: *s3
+        DATABASE_URL: postgres://artifacts:artifacts@postgres/artifacts
+        AWS_ENDPOINT: http://garage:3900
+      ARTIFACTS_ORIGIN: ${ARTIFACTS_ORIGIN:-http://localhost:${ARTIFACTS_PORT:-8080}}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      ARTIFACTS_LEGACY_SUBJECT: ${ARTIFACTS_LEGACY_SUBJECT:-}
       OAUTH_CALLBACK_URL: ${OAUTH_CALLBACK_URL:-http://localhost:${ARTIFACTS_PORT:-8080}/oauth/callback}
       OAUTH_KEY_PATH: /var/lib/artifacts/oauth.key
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.invalid}

@@ -49,7 +49,7 @@
   <label>
     Authentication
     <select bind:value={auth}>
-      <option value="dcr">OAuth with dynamic client registration (DCR)</option>
+      <option value="dcr">OAuth (client metadata or dynamic registration)</option>
       <option value="none">None</option>
     </select>
   </label>

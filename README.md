@@ -2,6 +2,13 @@
 
 ## Run locally
 
+Configure an Authentik confidential OIDC client with the exact redirect
+`http://localhost:8080/auth/callback`, RS256 signing, S256 PKCE and
+`client_secret_post`. Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET` for Compose. The issuer must be reachable from the
+browser and the web container. Set `ARTIFACTS_ORIGIN` to the canonical
+configuration origin if you change it. Use HTTPS outside loopback.
+
 ```sh
 docker compose up -d --build
 ```
@@ -19,13 +26,17 @@ intact. Queries run at runtime; building requires no database.
 
 The [StorageService](proto/artifacts/v1/storage.proto)
 stores one revision-checked JSONB document per artifact, store or MCP server
-under the default user. Relational records and schemas live in store documents.
+with a server-assigned principal. Use StoreService for all store data and
+schema operations. Raw document access is disabled for stores.
 The editor fetches file bytes from Garage by SHA-256 on demand. RPC messages
 are limited to 64 MiB. Unreferenced blobs are retained. Previous browser-local
 data is not imported.
 
 ## Launch the examples
 
+Sign in and supply the localhost session cookie (`name=value`) in
+`ARTIFACTS_COOKIE` for the installer process. Set `ARTIFACTS_FEEDBACK_REVIEWER`
+to an individual user ID to grant inbox access and triage permissions.
 With Compose on its default ports, run `pnpm --dir web install --frozen-lockfile`
 and `pnpm --dir web examples`. The installer prints configuration-hosted
 launch URLs. It skips assigned origins. New consumers share the example
@@ -54,7 +65,9 @@ To try all five apps alongside older examples, run
 `pnpm --dir web examples --composition`. This uses separate stores and
 `http://composition-{docs,blog,todo,comments,feedback}.localhost:8081/` origins.
 Anyone with access to the standalone inboxes can see their contents and use
-their management grants. Comment names are display names, not verified identities.
+their management grants. Comments records the authenticated author ID on each
+message. A new thread defaults to private. Shared replies inherit the thread's
+visibility and require access to the referenced artifact.
 
 To inspect a remote server, open the Inspector artifact in **Settings**, choose
 **Bind server**, select a connection, enter an alias and grant operations.
@@ -74,7 +87,10 @@ endpoints choose **None** and test directly. The server accepts configured
 private and local addresses. From Compose, `localhost` refers to the web
 container; use `host.docker.internal` for services on the Docker host.
 
-The provider must support public DCR clients, authorization code and PKCE S256.
+The provider must support authorization code with PKCE S256 and either
+dynamic registration or client ID metadata documents (CIMD). On HTTPS,
+Artifacts prefers CIMD when advertised. It serves its own client document at
+`/oauth/client-metadata.json`. Each user authorizes a shared server separately.
 The callback defaults to `http://localhost:8080/oauth/callback` (follows
 `ARTIFACTS_PORT`). Set `OAUTH_CALLBACK_URL` to an absolute URL at that path
 if the browser uses a different address. Authorization links expire after
@@ -84,8 +100,49 @@ authentication mode or scopes, or deleting the server, also clears them.
 
 The web service encrypts OAuth secrets in Postgres with a generated AES-256 key.
 Preserve the `oauth-key` volume alongside the database. A standalone server uses
-`OAUTH_KEY_PATH` (default `.oauth.key`). The configuration site assumes a trusted
-personal instance; anyone with access can add servers. CIMD is deferred.
+`OAUTH_KEY_PATH` (default `.oauth.key`). Anyone signed in can add a server.
+
+## Sharing and access
+
+The verified issuer and subject identify an account. A profile name is a
+label. Use the account ID for assignments. New artifacts start private.
+Viewers launch the promoted app. Editors can also read source, save drafts,
+build and preview. Administrators can promote and manage sharing. Only the
+owner can delete the artifact or change its origin. Browser users can inspect
+the compiled code they receive.
+
+`GET /access` lists launchable artifacts. Administrators can read
+`/access/{artifact|store|connection}/{id}` and PUT `{acl,revision}` with the
+current access revision. `acl.members` maps user IDs to roles;
+`acl.authenticated` grants a group role. Store data permissions come from
+`assignments` and `roles.grants`. A grant selects a collection or object
+prefix, operations, an `own`, `shared` or `all` scope and optional update
+fields. Configure `roles.collections` before inserting data. The server
+stamps `authorField` and applies `visibilityField` and parent rules.
+Creator-private records stay private even from store administrators and
+owners. See [Comments](examples/comments/stores.json) for parent rules and
+[Feedback](examples/feedback/stores.json) for create-only and reviewer roles.
+Parent rules apply to records in the same store. A link to an object in
+another store grants no access. The object store checks its own prefix,
+role and ownership rules independently. For example, a Feedback reviewer
+needs a separate grant for snapshots.
+
+Each version declares `access.purposes` by binding alias, including
+`dep.<import>.<slot>`. The trusted host compares the effective request
+with the user's saved approval before launch. Review decisions at `/consent`.
+For public launch set `acl.public` on the artifact. `access.publicAccess`
+lists aliases available anonymously. Only explicitly scoped store actions
+that the store also grants to `public` are available. OAuth and management
+actions require a signed-in account. On fresh `--composition` examples,
+`--public-feedback` enables anonymous launch of the consumer apps and grants
+only submission and snapshot creation. The inboxes stay private.
+
+MCP clients discover the authorization server from the `/mcp` challenge.
+Use DCR or an external HTTPS CIMD URL, the exact `/mcp` resource, S256 PKCE
+and an approved redirect URI. Scopes are `artifacts:read`, `artifacts:write`,
+`stores:read`, `stores:write`, `connections:read` and `connections:write`.
+The agent acts as the approving user within those scopes. Rotate refresh
+tokens on every use. Review or revoke grants at `/oauth/grants`.
 
 ## Build and publish
 
@@ -114,7 +171,7 @@ socket creation, a temporary workspace and fixed shell dependencies. Limits:
 
 The digest covers the shell sources and lockfile, builder script, Dockerfile
 with pinned Node image, entry, sorted source hashes, root configuration and resolved import graph.
-Successful outputs are shared across versions, artifacts and workers via
+Successful outputs are shared across versions of the same artifact via
 PostgreSQL and Garage. Rebuild bypasses completed results. Each attempt uploads
 to a distinct prefix and writes its manifest last. Only the latest pending
 promotion can activate a successful build. Failed and cancelled builds leave
@@ -345,10 +402,8 @@ buf generate
 The Svelte host uses TanStack Query over a generated gRPC-Web client. Run
 `buf generate` after installing the web dependencies; Cargo generates tonic
 bindings with `protoc` at build time. The web and MCP interfaces share Rust
-handlers and resolve the same
-stable default user on the server. Anyone with access can operate it. Scope
-persisted data, grants, cursors and launches by that internal user;
-never take an owner ID from a request. OAuth is for outbound connections only.
+handlers. Browser sessions and agent bearer tokens resolve the caller on the
+server. A request cannot select another user's credentials.
 
 | Contract | Responsibility |
 | --- | --- |
@@ -376,8 +431,7 @@ Object bytes use base64. PostgreSQL notifications drive resource updates.
 
 `/launch/{artifactId}` opens the active build. Add `?version=N` to select a
 successful build of a saved version. The promoted URL opens directly with
-the active version's MCP bindings. Anyone who can reach it can use those
-bindings as the default user, including management tools granted to Inspector.
+the active version's approved MCP bindings, limited by the visitor's rights.
 Only the raw `/builds/{id}/` preview needs a Configuration launch for MCP.
 A Configuration launch pins its build, origin and versioned bindings
 for up to eight hours. Changing the origin revokes existing launches.
@@ -459,6 +513,13 @@ connection to load app data and code.
 
 ## Store events and Web Push
 
+Foreground launch consent and background delivery are separate. A promotion
+can require new foreground consent while compatible notification rules keep
+running. Review the impact before promotion. A changed purpose, unavailable
+target, lost access or expired grant can pause a rule. Configuration lists
+the reason. An enrolled browser can receive a separate platform notice that
+opens `/_pwa/review` without loading the application.
+
 PostgreSQL records committed changes for 30 days, including changes from the
 editor, RPCs and MCP. `events/list` describes `record.created`, `record.updated`,
 `record.deleted`, the equivalent `object.*` events and `schema.updated`.
@@ -534,7 +595,15 @@ Point both DNS names at that gateway and attach certificates covering:
 - `*.artifacts.holdenitdown.net`: runtime origins and installed apps. Register
   a single-label HTTPS origin such as `https://todo.artifacts.holdenitdown.net`.
 
-All users who can reach the configuration host have default-owner access.
+Set Pulumi `artifacts:authentikBaseUrl` and `artifacts:slug`. Before an
+upgrade, verify backups and rehearse restores of PostgreSQL, Garage and keys.
+Map the verified historical owner explicitly with `artifacts:legacySubject`
+(`ARTIFACTS_LEGACY_SUBJECT`) before first login. Without this mapping,
+legacy resources remain unclaimed. Review public access per origin, replace
+legacy versions with purpose declarations, and reauthorize old clients and
+devices. Rehearse Comments conversion on copies and reconcile every message
+before switching stores. Historical display names do not prove authorship.
+If cutover fails, keep ingress closed while restoring the matching backups.
 Production starts with its own database and bucket. CloudNativePG runs daily
 backups to a separate bucket with 30-day retention. Preserve the `artifacts-keys`
 claim alongside database backups to retain OAuth and Web Push keys.

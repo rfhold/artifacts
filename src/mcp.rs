@@ -1,4 +1,5 @@
-use crate::{Storage, bridge, catalog};
+use crate::{Storage, access::as_actor, authorization::bearer, catalog};
+use axum::http::request::Parts;
 use futures::StreamExt;
 use rmcp::{
     ErrorData, ServerHandler,
@@ -10,6 +11,73 @@ use rmcp::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::time::Duration;
+
+mod scope;
+
+#[derive(PartialEq)]
+struct Agent {
+    actor: String,
+    scopes: Vec<String>,
+}
+
+fn denied() -> ErrorData {
+    ErrorData::new(ErrorCode(-32003), "Access denied", None)
+}
+
+impl Agent {
+    async fn authenticate(
+        storage: &Storage,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<Self, ErrorData> {
+        let parts = ctx.extensions.get::<Parts>().ok_or_else(denied)?;
+        let (actor, scopes) = bearer(&storage.db, &parts.headers)
+            .await
+            .map_err(|_| denied())?;
+        if actor.is_empty() || actor == "public" {
+            return Err(denied());
+        }
+        Ok(Self { actor, scopes })
+    }
+
+    async fn recheck(
+        &self,
+        storage: &Storage,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        if *self != Self::authenticate(storage, ctx).await? {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn allows(&self, scope: Option<&str>) -> bool {
+        scope.is_some_and(|required| self.scopes.iter().any(|s| s == required))
+    }
+
+    fn authorize(&self, method: &str, params: &Value) -> Result<(), ErrorData> {
+        let required = match method {
+            "tools/list" | "resources/list" | "resources/templates/list" => return Ok(()),
+            "tools/call" => params["name"].as_str().and_then(scope::tool),
+            "resources/read" => params["uri"].as_str().and_then(scope::resource),
+            "events/list" | "events/stream" => Some("stores:read"),
+            _ => None,
+        };
+        self.allows(required).then_some(()).ok_or_else(denied)
+    }
+
+    fn filter(&self, method: &str, result: &mut Value) {
+        let (key, field, required): (_, _, fn(&str) -> Option<&'static str>) = match method {
+            "tools/list" => ("tools", "name", scope::tool),
+            "resources/list" => ("resources", "uri", scope::resource),
+            "resources/templates/list" => ("resourceTemplates", "uriTemplate", scope::resource),
+            _ => return,
+        };
+        if let Some(entries) = result[key].as_array_mut() {
+            entries.retain(|item| self.allows(item[field].as_str().and_then(required)));
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Artifacts {
@@ -44,13 +112,27 @@ fn error(status: tonic::Status) -> ErrorData {
 impl Artifacts {
     async fn dispatch<T: DeserializeOwned>(
         &self,
+        context: &RequestContext<RoleServer>,
         method: &str,
         params: Value,
     ) -> Result<T, ErrorData> {
-        let value = catalog::call(&self.storage, method, params)
-            .await
-            .map_err(error)?;
+        let agent = Agent::authenticate(&self.storage, context).await?;
+        agent.authorize(method, &params)?;
+        let mut value = as_actor(
+            agent.actor.clone(),
+            catalog::call(&self.storage, method, params),
+        )
+        .await
+        .map_err(error)?;
+        agent.filter(method, &mut value);
         serde_json::from_value(value).map_err(|e| ErrorData::internal_error(e.to_string(), None))
+    }
+
+    async fn readable(&self, agent: &Agent, uri: &str) -> bool {
+        agent.allows(scope::resource(uri))
+            && catalog::call(&self.storage, "resources/read", json!({"uri":uri}))
+                .await
+                .is_ok()
     }
 }
 
@@ -67,17 +149,17 @@ impl ServerHandler for Artifacts {
     async fn list_tools(
         &self,
         params: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        self.dispatch("tools/list", json!(params)).await
+        self.dispatch(&ctx, "tools/list", json!(params)).await
     }
 
     async fn call_tool(
         &self,
         params: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        self.dispatch::<CallToolResult>("tools/call", json!(params))
+        self.dispatch::<CallToolResult>(&ctx, "tools/call", json!(params))
             .await
             .map(Into::into)
     }
@@ -85,26 +167,26 @@ impl ServerHandler for Artifacts {
     async fn list_resources(
         &self,
         params: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        self.dispatch("resources/list", json!(params)).await
+        self.dispatch(&ctx, "resources/list", json!(params)).await
     }
 
     async fn list_resource_templates(
         &self,
         params: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        self.dispatch("resources/templates/list", json!(params))
+        self.dispatch(&ctx, "resources/templates/list", json!(params))
             .await
     }
 
     async fn read_resource(
         &self,
         params: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        self.dispatch::<ReadResourceResult>("resources/read", json!(params))
+        self.dispatch::<ReadResourceResult>(&ctx, "resources/read", json!(params))
             .await
             .map(Into::into)
     }
@@ -115,28 +197,35 @@ impl ServerHandler for Artifacts {
         context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
         if request.method == "events/stream" {
-            let mut stream =
-                crate::events::stream(&self.storage, request.params.unwrap_or_default())
+            let agent = Agent::authenticate(&self.storage, &context).await?;
+            let params = request.params.unwrap_or_default();
+            agent.authorize("events/stream", &params)?;
+            return as_actor(agent.actor.clone(), async {
+                let mut stream = crate::events::stream(&self.storage, params)
                     .await
                     .map_err(error)?;
-            loop {
-                let item = tokio::select! {
-                    _ = context.ct.cancelled() => break,
-                    item = stream.next() => item,
-                };
-                let Some(item) = item else { break };
-                let (method, params) = item.map_err(error)?;
-                let mut params: Value = serde_json::from_str(&params)
-                    .map_err(|_| ErrorData::internal_error("Invalid event notification", None))?;
-                params["_meta"] = json!({"io.modelcontextprotocol/subscriptionId":context.id});
-                let notification = CustomNotification::new(method, Some(params));
-                context
-                    .peer
-                    .send_notification(ServerNotification::CustomNotification(notification))
-                    .await
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-            }
-            return Ok(CustomResult::new(json!({})));
+                loop {
+                    let item = tokio::select! {
+                        _ = context.ct.cancelled() => break,
+                        item = stream.next() => item,
+                    };
+                    let Some(item) = item else { break };
+                    agent.recheck(&self.storage, &context).await?;
+                    let (method, params) = item.map_err(error)?;
+                    let mut params: Value = serde_json::from_str(&params).map_err(|_| {
+                        ErrorData::internal_error("Invalid event notification", None)
+                    })?;
+                    params["_meta"] = json!({"io.modelcontextprotocol/subscriptionId":context.id});
+                    let notification = CustomNotification::new(method, Some(params));
+                    context
+                        .peer
+                        .send_notification(ServerNotification::CustomNotification(notification))
+                        .await
+                        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                }
+                Ok(CustomResult::new(json!({})))
+            })
+            .await;
         }
         if request.method != "events/list" {
             return Err(ErrorData::new(
@@ -145,7 +234,7 @@ impl ServerHandler for Artifacts {
                 None,
             ));
         }
-        self.dispatch("events/list", request.params.unwrap_or_default())
+        self.dispatch(&context, "events/list", request.params.unwrap_or_default())
             .await
             .map(CustomResult::new)
     }
@@ -158,30 +247,118 @@ impl ServerHandler for Artifacts {
     }
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let mut stream = bridge::listen(&self.storage, json!({"notifications":context.accepted()}))
-            .await
-            .map_err(error)?;
-        loop {
-            let event = tokio::select! {
-                _=context.cancelled()=>return Ok(()),
-                item=stream.next()=>item,
-            };
-            let Some(event) = event else { return Ok(()) };
-            let (method, params) = event.map_err(error)?;
-            let sink = context.sink();
-            let result = match method.as_str() {
-                "notifications/resources/list_changed" => sink.notify_resource_list_changed().await,
-                "notifications/resources/updated" => {
-                    let params: Value = serde_json::from_str(&params)
-                        .map_err(|_| ErrorData::internal_error("Invalid notification", None))?;
-                    let uri = params["uri"]
-                        .as_str()
-                        .ok_or_else(|| ErrorData::internal_error("Missing resource URI", None))?;
-                    sink.notify_resource_updated(uri).await
-                }
-                _ => continue,
-            };
-            result.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let agent = Agent::authenticate(&self.storage, context.request_context()).await?;
+        as_actor(agent.actor.clone(), self.watch(&agent, context)).await
+    }
+}
+
+impl Artifacts {
+    async fn watch(&self, agent: &Agent, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let ctx = context.request_context();
+        let filter = context.accepted();
+        let uris = filter.resource_subscriptions.as_deref().unwrap_or_default();
+        let list = filter.resources_list_changed == Some(true);
+        if uris.iter().any(|uri| !agent.allows(scope::resource(uri)))
+            || (!list && uris.is_empty())
+            || (list
+                && !["artifacts:read", "connections:read", "stores:read"]
+                    .iter()
+                    .any(|s| agent.allows(Some(s))))
+        {
+            return Err(denied());
         }
+        // The bridge coalesces changes into list notifications and loses the
+        // changed URI. Check the concrete resource before notifying any parent.
+        let mut changes = self.storage.changes.subscribe();
+        let mut check = tokio::time::interval(Duration::from_secs(15));
+        check.tick().await;
+        let sink = context.sink();
+        loop {
+            let changed = tokio::select! {
+                _ = context.cancelled() => return Ok(()),
+                _ = check.tick() => {
+                    agent.recheck(&self.storage, ctx).await?;
+                    continue;
+                }
+                item = changes.recv() => item.map_err(|_| ErrorData::internal_error("Subscription interrupted", None))?,
+            };
+            if !list && !uris.iter().any(|uri| related(uri, &changed)) {
+                continue;
+            }
+            if !self.readable(agent, &changed).await {
+                continue;
+            }
+            if list {
+                agent.recheck(&self.storage, ctx).await?;
+                sink.notify_resource_list_changed()
+                    .await
+                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+            }
+            for uri in uris {
+                if changed == *uri || (related(uri, &changed) && self.readable(agent, uri).await) {
+                    agent.recheck(&self.storage, ctx).await?;
+                    sink.notify_resource_updated(uri)
+                        .await
+                        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                }
+            }
+        }
+    }
+}
+
+fn related(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b).is_some_and(|s| s.starts_with('/'))
+        || b.strip_prefix(a).is_some_and(|s| s.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_and_execution_share_scope_checks() {
+        let agent = Agent {
+            actor: "alice".into(),
+            scopes: vec!["stores:read".into(), "artifacts:write".into()],
+        };
+        let mut tools = json!({"tools":catalog::tools()});
+        agent.filter("tools/list", &mut tools);
+        for tool in catalog::tools() {
+            let name = tool["name"].as_str().unwrap();
+            assert!(scope::tool(name).is_some(), "{name} has no scope");
+            assert_eq!(
+                agent.authorize("tools/call", tool).is_ok(),
+                tools["tools"].as_array().unwrap().contains(tool)
+            );
+        }
+        assert!(agent.authorize("events/stream", &json!({})).is_ok());
+        assert!(
+            agent
+                .authorize("resources/read", &json!({"uri":"artifacts://artifacts/a"}))
+                .is_err()
+        );
+        assert!(
+            agent
+                .authorize("tools/call", &json!({"name":"write_batch"}))
+                .is_err()
+        );
+        let mut templates = json!({"resourceTemplates":[
+            {"uriTemplate":"artifacts://connections/{id}"},
+            {"uriTemplate":"artifacts://stores/{id}"}
+        ]});
+        agent.filter("resources/templates/list", &mut templates);
+        assert_eq!(
+            templates["resourceTemplates"],
+            json!([{"uriTemplate":"artifacts://stores/{id}"}])
+        );
+    }
+
+    #[test]
+    fn subscriptions_match_only_path_boundaries() {
+        let base = "artifacts://stores/a";
+        assert!(related(base, "artifacts://stores/a/objects"));
+        assert!(related(base, "artifacts://stores"));
+        assert!(!related(base, "artifacts://stores/aa"));
     }
 }

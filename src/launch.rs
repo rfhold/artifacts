@@ -10,9 +10,18 @@ pub struct Lease<'a>(pub &'a PgPool, pub Option<&'a LaunchBinding>);
 impl Lease<'_> {
     pub async fn check(self) -> Result<(), Status> {
         if let Some(key) = self.1 {
-            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM launches WHERE owner_id=$1 AND id=$2::text::uuid AND expires_at>now())")
-                .bind(OWNER).bind(&key.launch_id).fetch_one(self.0).await.map_err(internal)?;
-            if !valid {
+            let current:Option<(String,Uuid,Value)>=sqlx::query_as("SELECT l.actor,d.id,d.body->'versions'->(b.version-1)
+                FROM launches l JOIN builds b ON b.id=l.build_id JOIN documents d ON d.id=b.artifact_id AND d.kind='artifact' AND d.origin_id=l.origin_id
+                LEFT JOIN installations i ON i.id=l.installation_id
+                WHERE l.owner_id=$1 AND l.id=$2::text::uuid AND l.expires_at>now()
+                  AND can_access(d.principal,d.acl,l.actor,CASE WHEN i.id IS NULL THEN 'edit' ELSE 'view' END)
+                  AND (i.id IS NULL OR i.paired AND i.expires_at>now() AND i.actor=l.actor)
+                  AND (l.actor='public' OR EXISTS(SELECT FROM browser_sessions s WHERE s.token_hash=coalesce(l.browser_session,i.foreground_session) AND s.expires_at>now() AND s.user_id=l.actor))")
+                .bind(OWNER).bind(&key.launch_id).fetch_optional(self.0).await.map_err(internal)?;
+            let Some((actor, id, version)) = current else {
+                return Err(Status::unauthenticated("LAUNCH_EXPIRED"));
+            };
+            if actor != "public" && !crate::consent::approved(self.0, &actor, id, &version).await {
                 return Err(Status::unauthenticated("LAUNCH_EXPIRED"));
             }
         }
@@ -78,6 +87,8 @@ pub async fn open(
     db: &PgPool,
     req: LaunchArtifactRequest,
 ) -> Result<LaunchArtifactResponse, Status> {
+    let id = Uuid::parse_str(&req.id).map_err(internal)?;
+    crate::access::allowed(db, "artifact", id, "edit").await?;
     let version = req
         .version_id
         .map(|s| {
@@ -99,17 +110,22 @@ pub async fn open(
          ORDER BY b.created_at DESC LIMIT 1 FOR SHARE OF d,o")
         .bind(OWNER).bind(req.id).bind(version).fetch_optional(&mut *tx).await.map_err(internal)?
         .ok_or_else(||Status::failed_precondition("Assign an origin and build this version before launching."))?;
+    if !crate::consent::approved(db, &crate::access::actor(), id, &snapshot).await {
+        return Err(Status::permission_denied(format!(
+            "CONSENT_REQUIRED:{build}"
+        )));
+    }
     let mut bindings = bindings(&snapshot)?;
     for b in &mut bindings {
         b.connection_id.clear();
         b.tools.clear();
         b.resource_prefixes.clear();
     }
-    let (launch_id,seconds):(String,i64)=sqlx::query_as("INSERT INTO launches(owner_id,build_id,origin_id) VALUES ($1,$2,$3) RETURNING id::text,floor(extract(epoch from expires_at))::bigint")
-        .bind(OWNER).bind(build).bind(origin_id).fetch_one(&mut *tx).await.map_err(internal)?;
+    let (launch_id,seconds):(String,i64)=sqlx::query_as("INSERT INTO launches(owner_id,build_id,origin_id,actor,browser_session) VALUES ($1,$2,$3,$4,$5) RETURNING id::text,floor(extract(epoch from expires_at))::bigint")
+        .bind(OWNER).bind(build).bind(origin_id).bind(crate::access::actor()).bind(crate::access::session()).fetch_one(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(LaunchArtifactResponse {
-        iframe_url: format!("{origin}/builds/{build}/"),
+        iframe_url: crate::consent::preview_url(&origin, build, &launch_id),
         launch_id,
         bindings,
         build_id: build.to_string(),
@@ -118,9 +134,10 @@ pub async fn open(
 }
 
 pub async fn close(db: &PgPool, id: String) -> Result<(), Status> {
-    sqlx::query("DELETE FROM launches WHERE owner_id=$1 AND id=$2::text::uuid")
+    sqlx::query("DELETE FROM launches WHERE owner_id=$1 AND id=$2::text::uuid AND actor=$3")
         .bind(OWNER)
         .bind(id)
+        .bind(crate::access::actor())
         .execute(db)
         .await
         .map_err(internal)?;
@@ -133,11 +150,32 @@ pub async fn resolve(
     method: &str,
     params: &Value,
 ) -> Result<Binding, Status> {
+    Lease(db, Some(key)).check().await?;
     let (artifact,snapshot):(String,Value)=sqlx::query_as("SELECT d.id::text,d.body->'versions'->(b.version-1) FROM launches l JOIN builds b ON b.id=l.build_id
         JOIN documents d ON d.id=b.artifact_id AND d.origin_id=l.origin_id AND d.kind='artifact' AND d.owner_id=l.owner_id
-        WHERE l.owner_id=$1 AND l.id=$2::text::uuid AND l.expires_at>now()")
-        .bind(OWNER).bind(&key.launch_id).fetch_optional(db).await.map_err(internal)?
+        WHERE l.owner_id=$1 AND l.id=$2::text::uuid AND l.expires_at>now() AND l.actor=$3
+          AND can_access(d.principal,d.acl,l.actor,CASE WHEN l.installation_id IS NULL THEN 'edit' ELSE 'view' END)")
+        .bind(OWNER).bind(&key.launch_id).bind(crate::access::actor()).fetch_optional(db).await.map_err(internal)?
         .ok_or_else(||Status::unauthenticated("LAUNCH_EXPIRED"))?;
+    let actor = crate::access::actor();
+    let public = actor == "public";
+    if public {
+        if !crate::access::public_bindings(&snapshot)?
+            .iter()
+            .any(|b| b.alias == key.alias)
+        {
+            return Err(Status::permission_denied("BINDING_DENIED"));
+        }
+    } else if !crate::consent::approved(
+        db,
+        &actor,
+        Uuid::parse_str(&artifact).map_err(internal)?,
+        &snapshot,
+    )
+    .await
+    {
+        return Err(Status::permission_denied("Review access before launch"));
+    }
     if let Some(grant) = crate::dependencies::grants(&snapshot)
         .map_err(internal)?
         .into_iter()
@@ -148,8 +186,12 @@ pub async fn resolve(
         }
         return Ok(grant.binding);
     }
-    bindings(&snapshot)?
-        .into_iter()
-        .find(|b| b.alias == key.alias)
-        .ok_or_else(|| Status::permission_denied("BINDING_DENIED"))
+    (if public {
+        crate::access::public_bindings(&snapshot)?
+    } else {
+        bindings(&snapshot)?
+    })
+    .into_iter()
+    .find(|b| b.alias == key.alias)
+    .ok_or_else(|| Status::permission_denied("BINDING_DENIED"))
 }

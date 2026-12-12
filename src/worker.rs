@@ -17,6 +17,7 @@ struct Job {
     blobs: Arc<dyn ObjectStore>,
     msg: i64,
     id: Uuid,
+    actor: String,
     artifact: Uuid,
     version: i32,
     digest: String,
@@ -44,8 +45,9 @@ async fn ack(tx: &mut Transaction<'_, Postgres>, msg: i64) -> Result<()> {
 
 async fn next(db: &PgPool, blobs: &Arc<dyn ObjectStore>) -> Result<bool> {
     let mut tx = db.begin().await?;
-    let Some((msg, id)) = sqlx::query_as::<_, (i64, Uuid)>(
-        "SELECT msg_id,(message->>'build_id')::uuid FROM pgmq.read('builds',60,1)",
+    let Some((msg, id, actor)) = sqlx::query_as::<_, (i64, Uuid, String)>(
+        "SELECT msg_id,(message->>'build_id')::uuid,coalesce(message->>'actor','')
+         FROM pgmq.read('builds',60,1)",
     )
     .fetch_optional(&mut *tx)
     .await?
@@ -67,6 +69,7 @@ async fn next(db: &PgPool, blobs: &Arc<dyn ObjectStore>) -> Result<bool> {
         blobs: blobs.clone(),
         msg,
         id,
+        actor,
         artifact,
         version,
         digest,
@@ -92,7 +95,35 @@ impl Job {
         }
     }
 
-    async fn finish(&self, result: Result<Option<String>>) -> Result<()> {
+    async fn resolve(&self, tx: &mut Transaction<'_, Postgres>) -> Result<graph::Graph> {
+        let graph = graph::resolve(tx, self.artifact, self.version, &self.actor).await?;
+        ensure!(
+            self.digest == graph.digest,
+            "Shell or builder changed; request a fresh build"
+        );
+        Ok(graph)
+    }
+
+    async fn finish(&self, mut result: Result<Option<String>>) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        if matches!(result, Ok(Some(_))) {
+            let running = sqlx::query(
+                "SELECT id FROM builds WHERE id=$1 AND attempt=$2 AND status='running' FOR UPDATE",
+            )
+            .bind(self.id)
+            .bind(self.attempt)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if running.is_none() {
+                return Ok(());
+            }
+            // Authorization can change while the compiler runs.
+            sqlx::query("SELECT id FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2 FOR UPDATE")
+                .bind(OWNER).bind(self.artifact).execute(&mut *tx).await?;
+            if let Err(e) = self.resolve(&mut tx).await {
+                result = Err(e);
+            }
+        }
         let (status, output, error) = match result {
             Ok(Some(prefix)) => ("succeeded", Some(prefix), String::new()),
             Ok(None) => ("failed", None, "Compilation failed. See build logs.".into()),
@@ -105,7 +136,6 @@ impl Job {
                 (if retry { "queued" } else { "failed" }, None, e.to_string())
             }
         };
-        let mut tx = self.db.begin().await?;
         let changed=sqlx::query("UPDATE builds SET status=$3,output=$4,error=$5,finished_at=CASE WHEN $3='queued' THEN NULL ELSE now() END
             WHERE id=$1 AND attempt=$2 AND status='running'")
             .bind(self.id).bind(self.attempt).bind(status).bind(output).bind(&error).execute(&mut *tx).await?;
@@ -127,7 +157,7 @@ impl Job {
                 .await?;
         } else {
             if status == "succeeded" {
-                builds::activate(&mut tx, &self.id.to_string()).await?;
+                builds::activate(&mut tx, self.id, &self.actor).await?;
             } else {
                 sqlx::query("UPDATE promotions SET pending=NULL WHERE pending=$1")
                     .bind(self.id)
@@ -157,12 +187,8 @@ impl Job {
     async fn build(&self) -> Result<Option<String>> {
         ensure!(self.attempt <= 3, "Worker retry limit exceeded");
         let mut tx = self.db.begin().await?;
-        let graph = graph::resolve(&mut tx, &self.artifact.to_string(), self.version).await?;
+        let graph = self.resolve(&mut tx).await?;
         tx.commit().await?;
-        ensure!(
-            self.digest == graph.digest,
-            "Shell or builder changed; request a fresh build"
-        );
         self.log(
             "system",
             &format!(

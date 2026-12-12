@@ -1,8 +1,16 @@
 import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
+import { browserApplication } from "./authentik";
 
 const config = new pulumi.Config("artifacts");
 const hostname = config.require("hostname");
+export const publicUrl = `https://${hostname}`;
+if (new URL(publicUrl).origin !== publicUrl || hostname.includes("*")) throw new Error("Invalid hostname");
+const browser = browserApplication(publicUrl, config.require("authentikBaseUrl"), config.require("slug"));
+const legacySubject = config.get("legacySubject");
+if (legacySubject !== undefined && (!/^[!-~]{1,255}$/.test(legacySubject) || legacySubject.includes("$"))) {
+  throw new Error("legacySubject requires an explicit OIDC subject");
+}
 const storageClass = config.require("storageClass");
 const endpoint = config.require("s3Endpoint");
 const protect = config.requireBoolean("protectData");
@@ -111,11 +119,21 @@ const commonEnv: k8s.types.input.core.v1.EnvVar[] = [
     name, valueFrom: secret(objects.metadata.name, name),
   })),
 ];
-const webEnv = [
+const oidcSecret = new k8s.core.v1.Secret("artifacts-oidc", {
+  metadata: { namespace: namespace.metadata.name, labels },
+  immutable: true,
+  stringData: { OIDC_CLIENT_SECRET: browser.clientSecret },
+}, { dependsOn: browser.application, replaceOnChanges: ["stringData"] });
+const webEnv: k8s.types.input.core.v1.EnvVar[] = [
+  { name: "ARTIFACTS_ORIGIN", value: publicUrl },
+  { name: "OIDC_ISSUER", value: browser.issuer },
+  { name: "OIDC_CLIENT_ID", value: browser.clientId },
+  { name: "OIDC_CLIENT_SECRET", valueFrom: secret(oidcSecret.metadata.name, "OIDC_CLIENT_SECRET") },
+  ...(legacySubject === undefined ? [] : [{ name: "ARTIFACTS_LEGACY_SUBJECT", value: legacySubject }]),
   { name: "MCP_HOST", value: hostname },
-  { name: "OAUTH_CALLBACK_URL", value: `https://${hostname}/oauth/callback` },
+  { name: "OAUTH_CALLBACK_URL", value: `${publicUrl}/oauth/callback` },
   { name: "OAUTH_KEY_PATH", value: "/var/lib/artifacts/oauth.key" },
-  { name: "VAPID_SUBJECT", value: `https://${hostname}` },
+  { name: "VAPID_SUBJECT", value: publicUrl },
 ];
 
 const selector = (component: string) => ({ ...labels, "app.kubernetes.io/component": component });
@@ -195,5 +213,4 @@ for (const [name, host, port] of [["artifacts", hostname, 8080], ["artifacts-run
   });
 }
 
-export const publicUrl = `https://${hostname}`;
 export const runtimeHosts = `*.${hostname}`;

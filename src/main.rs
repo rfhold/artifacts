@@ -7,14 +7,18 @@ use sqlx::{PgPool, migrate::Migrator};
 use tonic::{Request, Response, Status, service::Routes};
 use tower_http::services::{ServeDir, ServeFile};
 
+mod access;
 mod appearance;
+mod authorization;
 mod bridge;
 mod builds;
 mod catalog;
+mod consent;
 mod dependencies;
 mod events;
 mod graph;
 mod icons;
+mod identity;
 mod launch;
 mod mcp;
 mod oauth;
@@ -35,6 +39,7 @@ use rpc::{
     *,
 };
 
+// Physical namespace retained for historical S3 keys and document foreign keys.
 const OWNER: &str = "default";
 const LIMIT: usize = 64 * 1024 * 1024;
 
@@ -125,6 +130,7 @@ fn validate(kind: DocumentKind, old: Option<&Value>, body: &Value) -> Result<(),
             let latest = versions.last().ok_or_else(invalid)?;
             if versions.len() > previous.len() {
                 launch::bindings(latest)?;
+                access::validate(latest)?;
                 pwa::validate(latest)?;
                 appearance::validate(latest)?;
                 shells::validate_entry(
@@ -163,12 +169,16 @@ impl StorageService for Storage {
         &self,
         req: Request<ListDocumentsRequest>,
     ) -> Result<Response<ListDocumentsResponse>, Status> {
+        if req.get_ref().kind() == DocumentKind::Store {
+            return Err(Status::permission_denied("Use StoreService"));
+        }
         let rows = sqlx::query_as::<_, (String, i32, String)>(
             "SELECT id::text, revision, body::text FROM documents
-             WHERE owner_id = $1 AND kind = $2 ORDER BY updated_at DESC, id",
+             WHERE owner_id = $1 AND kind = $2 AND can_access(principal,acl,$3,CASE kind WHEN 'artifact' THEN 'edit' ELSE 'owner' END) ORDER BY updated_at DESC, id",
         )
         .bind(OWNER)
         .bind(kind_name(req.get_ref().kind())?)
+        .bind(access::actor())
         .fetch_all(&self.db)
         .await
         .map_err(internal)?;
@@ -190,29 +200,56 @@ impl StorageService for Storage {
         let req = req.into_inner();
         let kind = kind_name(req.kind())?;
         let mut tx = self.db.begin().await.map_err(internal)?;
-        let current = sqlx::query_as::<_, (i32, Value)>(
-            "SELECT revision, body FROM documents WHERE owner_id=$1 AND kind=$2 AND id=$3::text::uuid FOR UPDATE"
-        ).bind(OWNER).bind(kind).bind(&req.id).fetch_optional(&mut *tx).await.map_err(internal)?;
+        let actor = access::actor();
+        let trusted = kind == "store" && access::internal_store();
+        let denied = || Status::permission_denied("Access denied");
+        if actor.is_empty() || ((actor == "public" || kind == "store") && !trusted) {
+            return Err(denied());
+        }
+        let current = sqlx::query_as::<_, (i32, Value,bool,String)>(
+            "SELECT revision, body, can_access(principal,acl,$4,$5),principal FROM documents WHERE owner_id=$1 AND kind=$2 AND id=$3::text::uuid FOR UPDATE"
+        ).bind(OWNER).bind(kind).bind(&req.id).bind(&actor).bind(if kind=="artifact" && req.json.is_some(){"edit"}else{"owner"}).fetch_optional(&mut *tx).await.map_err(internal)?;
+        if !trusted && current.as_ref().is_some_and(|r| !r.2) {
+            return Err(denied());
+        }
         let stale = || Status::aborted("Changed elsewhere. Reload before saving.");
-        if current.as_ref().map_or(0, |(r, _)| *r as u32) != req.expected_revision {
+        if current.as_ref().map_or(0, |r| r.0 as u32) != req.expected_revision {
             return Err(stale());
         }
-        let old = current.as_ref().map(|(_, v)| v);
+        let old = current.as_ref().map(|r| &r.1);
         let revision = if let Some(json) = &req.json {
             let body: Value =
                 serde_json::from_str(json).map_err(|_| Status::invalid_argument("Invalid JSON"))?;
             validate(req.kind(), old, &body)?;
+            if kind == "artifact" && body.get("originId") != old.and_then(|v| v.get("originId")) {
+                if current.as_ref().is_some_and(|r| r.3 != actor) {
+                    return Err(denied());
+                }
+                if let Some(id)=body["originId"].as_str().filter(|s|!s.is_empty())
+                    && !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM origins WHERE id=$1::text::uuid AND principal=$2)")
+                        .bind(id).bind(&actor).fetch_one(&mut *tx).await.map_err(internal)?{return Err(denied())}
+            }
+            if kind == "artifact" {
+                let files = &body["versions"].as_array().unwrap().last().unwrap()["files"];
+                for file in files.as_array().ok_or_else(denied)? {
+                    let hash = file["data"]["sha256"].as_str().ok_or_else(denied)?;
+                    if !access::blob_allowed(&mut tx, &actor, hash).await? {
+                        return Err(denied());
+                    }
+                }
+            }
             let query = if old.is_some() {
                 "UPDATE documents SET body=$4, revision=revision+1, updated_at=now()
-                 WHERE owner_id=$1 AND kind=$2 AND id=$3::text::uuid RETURNING revision"
+                 WHERE owner_id=$1 AND kind=$2 AND id=$3::text::uuid AND $5::text<>'' RETURNING revision"
             } else {
-                "INSERT INTO documents (owner_id,kind,id,body) VALUES ($1,$2,$3::text::uuid,$4) RETURNING revision"
+                "INSERT INTO documents (owner_id,kind,id,body,principal) VALUES ($1,$2,$3::text::uuid,$4,$5) RETURNING revision"
             };
             sqlx::query_scalar::<_, i32>(query)
                 .bind(OWNER)
                 .bind(kind)
                 .bind(&req.id)
                 .bind(body)
+                .bind(&actor)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(
@@ -287,6 +324,16 @@ impl StorageService for Storage {
             .put(&format!("{OWNER}/{sha256}").into(), data.into())
             .await
             .map_err(internal)?;
+        if !access::internal_store() {
+            sqlx::query(
+                "INSERT INTO blob_uploads(principal,hash) VALUES($1,$2) ON CONFLICT DO NOTHING",
+            )
+            .bind(access::actor())
+            .bind(&sha256)
+            .execute(&self.db)
+            .await
+            .map_err(internal)?;
+        }
         Ok(Response::new(PutBlobResponse { sha256 }))
     }
 
@@ -297,6 +344,16 @@ impl StorageService for Storage {
         let hash = req.into_inner().sha256;
         if !valid_hash(&hash) {
             return Err(Status::invalid_argument("Invalid SHA-256"));
+        }
+        if !access::internal_store()
+            && !access::blob_allowed(
+                &mut *self.db.acquire().await.map_err(internal)?,
+                &access::actor(),
+                &hash,
+            )
+            .await?
+        {
+            return Err(Status::not_found("Blob not found"));
         }
         let object = self
             .blobs
@@ -364,16 +421,36 @@ async fn main() -> anyhow::Result<()> {
         ))
         .into_axum_router()
         .layer(tonic_web::GrpcWebLayer::new())
-        .route_service("/mcp", mcp::service(storage))
         .route(
             "/oauth/callback",
             axum::routing::get(oauth::callback).with_state(oauth),
+        )
+        .merge(access::routes(db.clone()))
+        .merge(rules::routes(db.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            db.clone(),
+            access::guard,
+        ))
+        .merge(
+            axum::Router::new()
+                .route_service("/mcp", mcp::service(storage))
+                .layer(axum::middleware::from_fn_with_state(
+                    db.clone(),
+                    access::agent,
+                )),
+        )
+        .merge(identity::routes(db.clone()))
+        .merge(authorization::routes(db.clone()))
+        .merge(consent::routes(db.clone()))
+        .route(
+            "/oauth/client-metadata.json",
+            axum::routing::get(|| async { axum::Json(oauth::client_metadata()) }),
         )
         .nest_service("/shells", ServeDir::new("shells"))
         .fallback_service(ServeDir::new("dist").fallback(ServeFile::new("dist/index.html")))
         .layer(axum::middleware::map_response(
             |mut response: axum::response::Response| async move {
-                response.headers_mut().insert(
+                response.headers_mut().append(
                     axum::http::header::CONTENT_SECURITY_POLICY,
                     axum::http::HeaderValue::from_static("frame-ancestors 'none'"),
                 );

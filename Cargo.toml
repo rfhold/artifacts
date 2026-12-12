@@ -31,7 +31,7 @@ tonic-prost = "0.14"
 tonic-web = "0.14"
 tower-http = { version = "0.6", features = ["fs"] }
 url = "2.5.9"
-uuid = { version = "1.29.3", features = ["v4"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 seccompiler = "0.5"
 rmcp = { version = "3.13.0", features = ["transport-streamable-http-server","client","transport-streamable-http-client-reqwest"] }
 reqwest = { version = "0.13", features = ["json","form","rustls","stream"], default-features = false }

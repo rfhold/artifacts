@@ -50,6 +50,7 @@ export function parseRequirements(text: string): Requirements {
 }
 
 type Metadata = {
+  access?: { purposes: Record<string, string>; publicAccess: string[] }
   appearance?: { pageTitle?: string; icon?: string; themeColor?: string; backgroundColor?: string }
   config?: Record<string, unknown>
   bindings?: ServerBinding[]

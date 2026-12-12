@@ -76,6 +76,7 @@ fn matches(value: &Value, op: Comparison, expected: &Value) -> bool {
 
 impl Body {
     pub(super) fn find(&self, req: FindRecordsRequest) -> Result<FindRecordsResponse> {
+        require(self.policy.can_list(false, &req.collection))?;
         let schema = self.relational()?;
         let table = collection(&schema, &req.collection)?;
         let root: Value = serde_json::from_str(&table.schema_json).map_err(invalid)?;
@@ -101,7 +102,11 @@ impl Body {
         }
         let prefix = format!("{}/", table.name);
         let mut rows = Vec::new();
-        for item in self.items.iter().filter(|i| i.path.starts_with(&prefix)) {
+        for item in self
+            .items
+            .iter()
+            .filter(|i| i.path.starts_with(&prefix) && self.allows(i, "read"))
+        {
             let fields = item.fields()?;
             if filters
                 .iter()
@@ -141,7 +146,7 @@ impl Body {
         use list_related_records_request::Direction;
         let schema = self.relational()?;
         let key = required(req.record)?;
-        let item = self.item(&path(&schema, key.clone())?)?;
+        let item = self.readable(&path(&schema, key.clone())?)?;
         let mut rows = Vec::new();
         match required(req.direction)? {
             Direction::Relationship(name) => {
@@ -151,7 +156,9 @@ impl Body {
                     .find(|r| r.name == name && r.from_collection == key.collection)
                     .ok_or_else(|| invalid("Unknown relationship"))?;
                 for id in schema::targets(r, &item.fields()?)? {
-                    rows.push(self.item(&format!("{}/{id}", r.to_collection))?);
+                    if let Ok(row) = self.readable(&format!("{}/{id}", r.to_collection)) {
+                        rows.push(row);
+                    }
                 }
             }
             Direction::Inverse(name) => {
@@ -161,7 +168,11 @@ impl Body {
                     .find(|r| schema::inverse(r) == name && r.to_collection == key.collection)
                     .ok_or_else(|| invalid("Unknown inverse"))?;
                 let prefix = format!("{}/", r.from_collection);
-                for source in self.items.iter().filter(|i| i.path.starts_with(&prefix)) {
+                for source in self
+                    .items
+                    .iter()
+                    .filter(|i| i.path.starts_with(&prefix) && self.allows(i, "read"))
+                {
                     if schema::targets(r, &source.fields()?)?.contains(&key.id.as_str()) {
                         rows.push(source)
                     }
@@ -184,25 +195,61 @@ impl Body {
         }
         let schema = self.relational()?;
         let mut written = Vec::new();
+        let mut touched = std::collections::HashSet::new();
         for mutation in mutations {
             match required(mutation.action)? {
                 Action::Put(put) => {
                     let path = path(&schema, required(put.key)?)?;
+                    require(touched.insert(path.clone()))?;
+                    let prior = if put.expected_revision.is_some() {
+                        Some(self.readable(&path)?)
+                    } else {
+                        None
+                    };
+                    let mut item = Item::new(path.clone(), Value::String(put.fields_json));
+                    self.policy.prepare(&mut item, prior)?;
                     let index = self.check(&path, put.expected_revision.as_deref())?;
-                    let item = Item::new(path, Value::String(put.fields_json));
                     written.push(item.record()?);
                     self.replace(index, item);
                 }
                 Action::Delete(delete) => {
-                    self.delete(
-                        &path(&schema, required(delete.key)?)?,
-                        &delete.expected_revision,
+                    let path = path(&schema, required(delete.key)?)?;
+                    require(
+                        touched.insert(path.clone())
+                            && self.item(&path).is_ok_and(|i| self.allows(i, "delete")),
                     )?;
+                    self.delete(&path, &delete.expected_revision)?;
                 }
             }
         }
         // Check references against the final snapshot so a batch can create cycles.
-        schema::validate(&schema, &self.items)?;
+        for item in &self.items {
+            if let Some(parent) = item.guard()["parent"].as_str() {
+                require(self.item(parent).is_ok())?;
+            }
+            if !touched.contains(&item.path) {
+                continue;
+            }
+            require(self.parents_allowed(item))?;
+            let (collection, _) = required(item.path.split_once('/'))?;
+            for r in schema
+                .relationships
+                .iter()
+                .filter(|r| r.from_collection == collection)
+            {
+                for id in schema::targets(r, &item.fields()?)? {
+                    let target = format!("{}/{id}", r.to_collection);
+                    self.readable(&target)?;
+                }
+            }
+        }
+        schema::validate(&schema, &self.items).map_err(|e| {
+            if self.items.iter().all(|item| self.allows(item, "read")) {
+                e
+            } else {
+                invalid("Invalid store mutation")
+            }
+        })?;
         if self.schema.is_null() {
             self.schema = schema::encode(schema)?
         }

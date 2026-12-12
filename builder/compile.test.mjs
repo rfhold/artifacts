@@ -161,20 +161,41 @@ test('worker opens only same-origin notification targets', async () => {
   const self = {
     location: new URL('https://install.test/'),
     addEventListener: (name, callback) => { handlers[name] = callback },
-    registration: { showNotification: (title, options) => { notification = { title, ...options, close() {} } } },
+    registration: {
+      pushManager: { getSubscription: async () => ({ endpoint: 'https://push.test/device' }) },
+      showNotification: (title, options) => { notification = { title, ...options, close() {} } },
+    },
     clients: { matchAll: async () => [], openWindow: url => opened.push(url) },
   }
-  runInNewContext(await readFile(join(shells, 'bridge/worker.js'), 'utf8'), { self, URL })
+  let payload
+  const fetch = async (path, options) => ({
+    ok: path === '/_pwa/delivery' && JSON.parse(options.body).endpoint === 'https://push.test/device' && !!payload,
+    json: async () => payload,
+  })
+  runInNewContext(await readFile(join(shells, 'bridge/worker.js'), 'utf8'), { self, URL, fetch })
   let pending
   const waitUntil = promise => { pending = promise }
+  const deliver = () => {
+    handlers.push({ data: { json: () => ({ delivery: 'opaque', title: 'Untrusted' }) }, waitUntil })
+    return pending
+  }
+  await deliver()
+  assert.equal(notification, undefined)
   for (const url of ['/todos/abc', '//other.test', 'javascript:alert(1)', 'blob:https://install.test/id']) {
-    handlers.push({ data: { json: () => ({ title: 'Todo', url, icon: '//other.test/icon' }) }, waitUntil })
+    payload = { title: 'Todo', url, icon: '//other.test/icon' }
+    await deliver()
+    assert.equal(notification.title, 'Todo')
     await pending
     assert.equal(notification.icon, '/_pwa/192.png')
     handlers.notificationclick({ notification, waitUntil })
     await pending
   }
   assert.deepEqual(opened, ['https://install.test/todos/abc', ...Array(3).fill('https://install.test/')])
+  payload = { system: true, url: '/untrusted' }
+  await deliver()
+  handlers.notificationclick({ notification, waitUntil })
+  await pending
+  assert.equal(opened.at(-1), 'https://install.test/_pwa/review')
 })
 
 test('Todo builds with paired device preferences, task links and cross-shell embeds', async t => {

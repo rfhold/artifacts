@@ -26,29 +26,39 @@ export function matches(thread, { resourceId, pathPrefix, scope } = {}) {
     (scope == null || thread.scopes.includes(scope))
 }
 
-export function message(name, body) {
-  return { author: name.trim() || 'Guest', body: body.trim(), at: new Date().toISOString() }
+export function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 export function timestamp(iso) {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function decode(row) {
+function decode(row, threads) {
   const fields = JSON.parse(row.fieldsJson)
-  const messages = JSON.parse(fields.messages)
-  const scopes = JSON.parse(fields.scopes)
-  if (!Array.isArray(scopes) || !Array.isArray(messages) || !messages.length ||
-      !messages.every(m => typeof m?.body === 'string' && typeof m.author === 'string' && typeof m.at === 'string')) {
-    throw Error('Invalid conversation')
+  if (!fields.authorId) throw Error('Missing author')
+  const record = { ...fields, id: row.key.id, revision: row.revision }
+  if (row.key.collection === 'threads') {
+    const scopes = JSON.parse(fields.scopes)
+    if (!Array.isArray(scopes) || !['private', 'shared'].includes(fields.visibility)) throw Error('Invalid thread')
+    threads.set(record.id, { ...record, scopes, messages: [] })
+  } else {
+    const thread = threads.get(fields.threadId)
+    if (!thread || thread.artifactId !== fields.artifactId) return
+    const author = fields.legacyName ? `${fields.authorId} · Unverified name: ${fields.legacyName}` : fields.authorId
+    thread.messages.push({ ...record, author })
+    if (fields.at > thread.updated) thread.updated = fields.at
   }
-  return { ...fields, messages, scopes, id: row.key.id, revision: row.revision }
 }
 
 export function conversations({ storeId, alias, artifactId }, onChange, onError) {
   const abort = new AbortController()
   const { signal } = abort
-  const collection = 'threads'
   const filters = artifactId == null ? [] : [
     { field: 'artifactId', comparison: 1, valueJson: JSON.stringify(artifactId) },
   ]
@@ -69,24 +79,31 @@ export function conversations({ storeId, alias, artifactId }, onChange, onError)
     const request = ++generation
     try {
       const rows = new Map()
-      let cursor = ''
       let skipped = false
-      do {
-        const page = await call('find_records', { collection, filters, cursor })
-        if (request !== generation) return
-        for (const row of page.records) {
-          try {
-            rows.set(row.key.id, decode(row))
-          } catch {
-            skipped = true
+      for (const collection of ['threads', 'comments']) {
+        let cursor = ''
+        do {
+          const page = await call('find_records', { collection, filters, cursor })
+          if (request !== generation) return
+          for (const row of page.records) {
+            try {
+              decode(row, rows)
+            } catch {
+              skipped = true
+            }
           }
-        }
-        cursor = page.nextCursor
-      } while (cursor)
-      onChange([...rows.values()].sort((a, b) => b.updated.localeCompare(a.updated)))
+          cursor = page.nextCursor
+        } while (cursor)
+      }
+      const threads = [...rows.values()].filter(t => t.messages.length)
+      for (const t of threads) t.messages.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+      onChange(threads.sort((a, b) => b.updated.localeCompare(a.updated)))
       onError(skipped ? 'Some conversations could not be read.' : '')
     } catch (error) {
-      if (request === generation) onError(String(error))
+      if (request === generation) {
+        onChange([])
+        onError(String(error))
+      }
     } finally {
       if (request === generation) timer = setTimeout(refresh, 8000)
     }
@@ -95,21 +112,31 @@ export function conversations({ storeId, alias, artifactId }, onChange, onError)
   refresh()
   return {
     refresh,
-    async save({ id, revision, scopes, messages, ...fields }) {
-      const put = {
-        key: { collection, id },
-        fieldsJson: JSON.stringify({
-          ...fields, scopes: JSON.stringify(scopes), messages: JSON.stringify(messages),
-          updated: new Date().toISOString(),
-        }),
+    async save({ id, revision, scopes, messages, authorId, ...fields }, body) {
+      const mutations = []
+      const at = new Date().toISOString()
+      if (!revision && !body?.trim()) throw Error('A new thread requires a comment.')
+      if (!revision || !body || fields.resolved) {
+        const put = {
+          key: { collection: 'threads', id },
+          fieldsJson: JSON.stringify({
+            ...fields, scopes: JSON.stringify(scopes), updated: at,
+            visibility: fields.visibility ?? 'private', resolved: body ? false : fields.resolved,
+          }),
+        }
+        if (revision) put.expectedRevision = revision
+        mutations.push({ put })
       }
-      if (revision) put.expectedRevision = revision
-      try {
-        const result = await call('write_batch', { mutations: [{ put }] })
-        return decode(result.written[0])
-      } finally {
-        if (!signal.aborted) refresh()
+      if (body) {
+        mutations.push({ put: {
+          key: { collection: 'comments', id: `${fields.artifactId}:${uuid()}` },
+          fieldsJson: JSON.stringify({
+            threadId: id, artifactId: fields.artifactId, body: body.trim(), legacyName: '', at,
+          }),
+        } })
       }
+      await call('write_batch', { mutations })
+      if (!signal.aborted) await refresh()
     },
     destroy() {
       generation++

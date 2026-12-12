@@ -198,6 +198,36 @@ async fn discover(
     ))
 }
 
+fn public_client(callback: &str) -> Value {
+    json!({
+        "client_name": "Artifacts",
+        "redirect_uris": [callback],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none"
+    })
+}
+
+fn metadata_id(callback: &str) -> Option<String> {
+    let parsed = url(callback).ok()?;
+    (parsed.scheme() == "https" && parsed.path() == "/oauth/callback").then(|| {
+        format!(
+            "{}/oauth/client-metadata.json",
+            parsed.origin().ascii_serialization()
+        )
+    })
+}
+
+/// Returns null when the configured callback cannot host an HTTPS client ID.
+pub fn client_metadata(callback: &str) -> Value {
+    let Some(id) = metadata_id(callback) else {
+        return Value::Null;
+    };
+    let mut document = public_client(callback);
+    document["client_id"] = id.into();
+    document
+}
+
 impl Registration {
     pub fn accepts_issuer(&self, issuer: Option<&str>) -> bool {
         issuer.map_or(!self.require_issuer, |value| value == self.issuer)
@@ -213,10 +243,32 @@ impl Registration {
             discover(http, &url(&remote.endpoint)?, &remote.requested_scopes).await?;
         let issuer = required(&meta, "issuer")?;
         let require_issuer = meta["authorization_response_iss_parameter_supported"] == true;
-        let address = url(required(&meta, "registration_endpoint")?)?;
         let authorization = url(required(&meta, "authorization_endpoint")?)?.to_string();
         let token = url(required(&meta, "token_endpoint")?)?.to_string();
+        let registration = |client_id| Self {
+            scopes: scopes.clone(),
+            require_issuer,
+            issuer: issuer.into(),
+            resource: resource.clone(),
+            callback: callback.into(),
+            client_id,
+            authorization: authorization.clone(),
+            token: token.clone(),
+        };
+        let document = metadata_id(callback);
+        if meta["client_id_metadata_document_supported"] == true {
+            if let Some(client_id) = document {
+                return Ok(registration(client_id));
+            }
+            if meta["registration_endpoint"].is_null() {
+                return Err(Status::failed_precondition(
+                    "CIMD requires an HTTPS callback",
+                ));
+            }
+        }
+        let address = url(required(&meta, "registration_endpoint")?)?;
         if let Some(client) = existing
+            && document.as_deref() != Some(&client.client_id)
             && client.callback == callback
             && client.scopes == scopes
             && client.issuer == issuer
@@ -227,7 +279,7 @@ impl Registration {
         {
             return Ok(client.clone());
         }
-        let mut request = json!({"client_name":"Artifacts","redirect_uris":[callback],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"});
+        let mut request = public_client(callback);
         if !scopes.is_empty() {
             request["scope"] = scopes.join(" ").into()
         }
@@ -242,16 +294,7 @@ impl Registration {
         {
             return Err(Status::failed_precondition("DCR requires a public client"));
         }
-        Ok(Self {
-            scopes,
-            require_issuer,
-            issuer: issuer.into(),
-            resource,
-            callback: callback.into(),
-            client_id: required(&registered, "client_id")?.into(),
-            authorization,
-            token,
-        })
+        Ok(registration(required(&registered, "client_id")?.into()))
     }
 
     pub fn authorize(&self, state: &str, verifier: &str) -> Result<String, Status> {
@@ -333,9 +376,82 @@ impl Registration {
 mod tests {
     use super::*;
     use axum::{
-        Json, Router,
+        Form, Json, Router,
         routing::{get, post},
     };
+
+    #[tokio::test]
+    async fn prefers_hosted_client_id_with_or_without_dcr() {
+        const CALLBACK: &str = "https://artifacts.example:8443/oauth/callback";
+        const ID: &str = "https://artifacts.example:8443/oauth/client-metadata.json";
+        let document = client_metadata(CALLBACK);
+        assert_eq!(document["client_id"], ID);
+        assert_eq!(document["redirect_uris"], json!([CALLBACK]));
+        assert_eq!(document["token_endpoint_auth_method"], "none");
+        assert!(client_metadata("http://localhost/oauth/callback").is_null());
+        assert!(client_metadata("https://user@example.com/oauth/callback").is_null());
+
+        for dcr in [false, true] {
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", socket.local_addr().unwrap());
+            let mut metadata = json!({
+                "issuer":base,
+                "client_id_metadata_document_supported":true,
+                "authorization_endpoint":format!("{base}/authorize"),
+                "token_endpoint":format!("{base}/token"),
+                "code_challenge_methods_supported":["S256"]
+            });
+            if dcr {
+                metadata["registration_endpoint"] = format!("{base}/register").into();
+            }
+            let app = Router::new()
+                .route(
+                    "/.well-known/oauth-authorization-server",
+                    get(async move || Json(metadata)),
+                )
+                .route(
+                    "/token",
+                    post(
+                        async |Form(fields): Form<std::collections::HashMap<String, String>>| {
+                            assert_eq!(fields["client_id"], ID);
+                            assert_eq!(fields["grant_type"], "refresh_token");
+                            Json(json!({"access_token":"new", "token_type":"Bearer"}))
+                        },
+                    ),
+                );
+            let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+            let remote = Remote {
+                endpoint: format!("{base}/mcp"),
+                auth: "dcr".into(),
+                requested_scopes: vec!["read".into()],
+                display_name: "fixture".into(),
+            };
+            let http = Client::new();
+            let reg = Registration::register(&http, &remote, CALLBACK, None)
+                .await
+                .unwrap();
+            let auth = url(&reg.authorize("state", "verifier").unwrap()).unwrap();
+            let params = auth
+                .query_pairs()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert_eq!(params["client_id"], ID);
+            assert_eq!(params["redirect_uri"], CALLBACK);
+            let grant = reg
+                .exchange(&http, None, Some("refresh"), &reg.scopes)
+                .await
+                .unwrap();
+            assert_eq!(grant.refresh.as_deref(), Some("refresh"));
+            assert_eq!(grant.scopes, ["read"]);
+            if !dcr {
+                assert!(
+                    Registration::register(&http, &remote, "http://localhost/oauth/callback", None)
+                        .await
+                        .is_err()
+                );
+            }
+            server.abort();
+        }
+    }
 
     #[tokio::test]
     async fn discovers_post_only_provider_and_binds_authorization() {
@@ -442,6 +558,7 @@ mod tests {
             .query_pairs()
             .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(params["resource"], endpoint);
+        assert_eq!(params["client_id"], "fixture");
         assert_eq!(params["scope"], "read write exec");
         assert_eq!(
             params["code_challenge"],

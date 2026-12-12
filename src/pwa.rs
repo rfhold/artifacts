@@ -1,4 +1,4 @@
-use crate::{OWNER, bridge::Service, internal, launch, push, rpc::*, rules};
+use crate::{OWNER, access, bridge::Service, consent, internal, launch, push, rpc::*, rules};
 use axum::{
     Json,
     body::Body,
@@ -8,7 +8,6 @@ use axum::{
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -17,12 +16,6 @@ fn invalid() -> Status {
 }
 fn denied() -> Status {
     Status::unauthenticated("Session or build changed. Reload the promoted app.")
-}
-fn secret() -> String {
-    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
-}
-fn hash(s: &str) -> Vec<u8> {
-    Sha256::digest(s.as_bytes()).to_vec()
 }
 
 pub fn validate(version: &Value) -> Result<(), Status> {
@@ -123,6 +116,22 @@ pub async fn handle(
     }
 }
 
+pub(crate) async fn launch(
+    db: &sqlx::PgPool,
+    installation: Uuid,
+    build: Uuid,
+    origin_id: Uuid,
+    actor: &str,
+) -> Result<Uuid, Status> {
+    sqlx::query_scalar("INSERT INTO launches(owner_id,build_id,origin_id,installation_id,actor)
+        SELECT $1,$2,$3,i.id,i.actor FROM installations i JOIN promotions p ON p.artifact_id=i.artifact_id
+        WHERE p.active=$2 AND i.id=$4 AND i.actor=$5 AND i.paired AND i.expires_at>now()
+        ON CONFLICT(installation_id,build_id) DO UPDATE SET expires_at=excluded.expires_at
+        WHERE launches.actor=excluded.actor AND launches.origin_id=excluded.origin_id RETURNING id")
+        .bind(OWNER).bind(build).bind(origin_id).bind(installation).bind(actor)
+        .fetch_optional(db).await.map_err(internal)?.ok_or_else(denied)
+}
+
 async fn dispatch(
     service: Service,
     action: &str,
@@ -139,125 +148,117 @@ async fn dispatch(
             .ok_or_else(denied)
     };
     let origin = get("origin")?;
-    let build = Uuid::parse_str(get("x-artifact-build")?).map_err(|_| denied())?;
     if ![format!("http://{host}"), format!("https://{host}")]
         .iter()
         .any(|s| s == origin)
     {
         return Err(denied());
     }
-    let mut tx = db.begin().await.map_err(internal)?;
+    if action == "delivery" {
+        let id = serde_json::from_value::<Uuid>(p["delivery"].clone()).map_err(|_| denied())?;
+        let endpoint = p["endpoint"].as_str().ok_or_else(denied)?;
+        let content = push::claim(db, &headers, origin, id, endpoint)
+            .await
+            .map_err(internal)?
+            .ok_or_else(denied)?;
+        return Ok(([(header::CACHE_CONTROL, "no-store")], Json(content)).into_response());
+    }
+    let (build, device) = get("x-artifact-build")?
+        .split_once('.')
+        .ok_or_else(denied)?;
+    let build = Uuid::parse_str(build).map_err(|_| denied())?;
+    let device = Uuid::parse_str(device).map_err(|_| denied())?;
     let (artifact,origin_id,snapshot):(Uuid,Uuid,Value)=sqlx::query_as("SELECT d.id,o.id,d.body->'versions'->(b.version-1)
       FROM documents d
       JOIN origins o ON o.id=d.origin_id JOIN promotions pr ON pr.artifact_id=d.id JOIN builds b ON b.id=pr.active
       WHERE d.owner_id=$1 AND d.kind='artifact' AND o.origin=$2
-      AND b.id=$3 AND b.artifact_id=d.id AND b.status='succeeded'
-      FOR SHARE OF pr,d,o")
+       AND b.id=$3 AND b.artifact_id=d.id AND b.status='succeeded'")
       .bind(OWNER).bind(origin).bind(build)
-      .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(denied)?;
-    let enabled = snapshot["pwa"]["enabled"] == true;
-    if !enabled && !matches!(action, "session" | "call" | "stream") {
+       .fetch_optional(db).await.map_err(internal)?.ok_or_else(denied)?;
+    let (installation, actor) = consent::installation(db, &headers, origin, artifact)
+        .await
+        .map_err(|_| denied())?
+        .ok_or_else(denied)?;
+    if device != installation || !consent::permits(db, &actor, artifact, &snapshot, false).await {
         return Err(denied());
     }
-    let secure = origin.starts_with("https://")
-        || host
-            .split(':')
-            .next()
-            .is_some_and(|h| h == "localhost" || h.ends_with(".localhost"));
-    let cookie = if secure {
-        "__Host-artifacts="
-    } else {
-        "artifacts-http="
-    };
-    let token = get("cookie").ok().and_then(|cookies| {
-        cookies
-            .split(';')
-            .find_map(|s| s.trim().strip_prefix(cookie))
-    });
-    let installation: Option<Uuid> = sqlx::query_scalar("SELECT id FROM installations
-        WHERE owner_id=$1 AND artifact_id=$2 AND origin=$3 AND paired AND expires_at>now() AND secret=$4 FOR UPDATE")
-        .bind(OWNER).bind(artifact).bind(origin).bind(token.map(hash)).fetch_optional(&mut *tx).await.map_err(internal)?;
-    let bindings = launch::bindings(&snapshot)?;
-    if action == "session" {
-        let mut response =
-            Json(json!({"servers":bindings.iter().map(|b|&b.alias).collect::<Vec<_>>()}))
-                .into_response();
-        if installation.is_none() {
-            let token = secret();
-            sqlx::query(
-                "INSERT INTO installations(owner_id,artifact_id,origin,secret,paired,expires_at)
-                VALUES($1,$2,$3,$4,true,now()+interval '365 days')",
-            )
-            .bind(OWNER)
-            .bind(artifact)
-            .bind(origin)
-            .bind(hash(&token))
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-            let secure = if secure { "; Secure" } else { "" };
-            response.headers_mut().insert(
-                header::SET_COOKIE,
-                format!(
-                    "{cookie}{token}; Path=/; HttpOnly{secure}; SameSite=Strict; Max-Age=31536000"
-                )
-                .parse()
-                .map_err(internal)?,
-            );
+    access::as_actor(actor.clone(), async {
+        let public = actor == "public";
+        let enabled = !public && snapshot["pwa"]["enabled"] == true;
+        if !enabled && !matches!(action, "session" | "call" | "stream") {
+            return Err(denied());
         }
-        tx.commit().await.map_err(internal)?;
-        return Ok(response);
-    }
-    let installation = installation.ok_or_else(denied)?;
-    if matches!(action, "call" | "stream") {
-        let launch_id:String=sqlx::query_scalar("INSERT INTO launches(owner_id,build_id,origin_id,installation_id) VALUES($1,$2,$3,$4)
-        ON CONFLICT(installation_id,build_id) DO UPDATE SET expires_at=excluded.expires_at RETURNING id::text")
-            .bind(OWNER).bind(build).bind(origin_id).bind(installation).fetch_one(&mut *tx).await.map_err(internal)?;
-        tx.commit().await.map_err(internal)?;
-        let alias = p["alias"].as_str().ok_or_else(invalid)?.into();
-        let method = p["method"].as_str().ok_or_else(invalid)?;
-        let params = serde_json::from_str(p["paramsJson"].as_str().ok_or_else(invalid)?)
-            .map_err(|_| invalid())?;
-        let target = Some(Target {
-            route: Some(target::Route::Binding(LaunchBinding { alias, launch_id })),
-        });
-        if action == "call" {
-            let result = service.invoke(target, method, params).await?;
-            return Ok(Json(json!({"resultJson":result.to_string()})).into_response());
+        let bindings = if public {
+            access::public_bindings(&snapshot)?
+        } else {
+            launch::bindings(&snapshot)?
+        };
+        if action == "session" {
+            let response =
+                Json(json!({"servers":bindings.iter().map(|b|&b.alias).collect::<Vec<_>>()}))
+                    .into_response();
+            return Ok(response);
         }
-        let messages = service.watch_mcp(target, method, params).await?;
-        let stream = messages.map(|item| {
-            let v = match item {
-                Ok((method, json)) => json!({"method":method,"paramsJson":json}),
-                Err(e) => json!({"error":e.message()}),
+        if matches!(action, "call" | "stream") {
+            let launch_id = launch(db, installation, build, origin_id, &actor)
+                .await?
+                .to_string();
+            if !bindings.iter().any(|b| p["alias"] == b.alias) {
+                return Err(denied());
+            }
+            let alias = p["alias"].as_str().ok_or_else(invalid)?.into();
+            let method = p["method"].as_str().ok_or_else(invalid)?;
+            let params = serde_json::from_str(p["paramsJson"].as_str().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            let target = Some(Target {
+                route: Some(target::Route::Binding(LaunchBinding { alias, launch_id })),
+            });
+            if action == "call" {
+                let result = service.invoke(target, method, params).await?;
+                return Ok(Json(json!({"resultJson":result.to_string()})).into_response());
+            }
+            let mut messages = service.watch_mcp(target, method, params).await?;
+            let current = actor.clone();
+            let db = db.clone();
+            let source=origin.to_owned();
+            let request=headers.clone();
+            let stream = async_stream::stream! {
+              while let Some(item)=access::as_actor(current.clone(),messages.next()).await {
+                if !matches!(consent::installation(&db,&request,&source,artifact).await,Ok(Some((id,ref actor))) if id==device && actor==&current)
+                   || !consent::permits(&db,&current,artifact,&snapshot,false).await { break }
+                let v = match item {
+                    Ok((method, json)) => json!({"method":method,"paramsJson":json}),
+                    Err(e) => json!({"error":e.message()}),
+                };
+                yield Ok::<_, std::convert::Infallible>(format!("{v}\n"));
+              }
             };
-            Ok::<_, std::convert::Infallible>(format!("{v}\n"))
-        });
-        return Ok((
-            [
-                (header::CONTENT_TYPE, "application/x-ndjson"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            Body::from_stream(stream),
-        )
-            .into_response());
-    }
-    tx.commit().await.map_err(internal)?;
-    let value = match action {
-        "key" => json!({"key":push::public_key()}),
-        "register" => {
-            push::register(db, installation, p).await?;
-            json!({})
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "application/x-ndjson"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response());
         }
-        "disconnect" => {
-            sqlx::query("DELETE FROM installations WHERE id=$1")
-                .bind(installation)
-                .execute(db)
-                .await
-                .map_err(internal)?;
-            json!({})
-        }
-        _ => rules::manage(db, installation, action, p, &bindings).await?,
-    };
-    Ok(Json(value).into_response())
+        let value = match action {
+            "key" => json!({"key":push::public_key()}),
+            "register" => {
+                push::register(db, installation, p).await?;
+                json!({})
+            }
+            "disconnect" => {
+                sqlx::query("DELETE FROM installations WHERE id=$1")
+                    .bind(installation)
+                    .execute(db)
+                    .await
+                    .map_err(internal)?;
+                json!({})
+            }
+            _ => rules::manage(db, installation, action, p, &bindings).await?,
+        };
+        Ok(Json(value).into_response())
+    })
+    .await
 }

@@ -129,6 +129,17 @@ async fn documents(
 
 async fn document(storage: &Storage, kind: DocumentKind, id: &str) -> Result<(u32, Value), Status> {
     let id = uuid::Uuid::parse_str(id).map_err(|_| Status::invalid_argument("Invalid ID"))?;
+    crate::access::allowed(
+        &storage.db,
+        crate::kind_name(kind)?,
+        id,
+        if kind == DocumentKind::Artifact {
+            "edit"
+        } else {
+            "owner"
+        },
+    )
+    .await?;
     let (revision, body) = sqlx::query_as::<_, (i32, Value)>(
         "SELECT revision,body FROM documents WHERE owner_id=$1 AND kind=$2 AND id=$3",
     )

@@ -62,8 +62,16 @@ pub fn alias(name: &str) -> bool {
 
 pub async fn validate_latest(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<()> {
     let id = Uuid::parse_str(id)?;
-    let version:serde_json::Value=sqlx::query_scalar("SELECT body->'versions'->-1 FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2")
-        .bind(crate::OWNER).bind(id).fetch_one(&mut **tx).await?;
+    let actor = crate::access::actor();
+    let (number, version): (i32, serde_json::Value) = sqlx::query_as(
+        "SELECT jsonb_array_length(body->'versions'), body->'versions'->-1 FROM documents
+         WHERE owner_id=$1 AND kind='artifact' AND id=$2 AND can_access(principal,acl,$3,'edit')",
+    )
+    .bind(crate::OWNER)
+    .bind(id)
+    .bind(&actor)
+    .fetch_one(&mut **tx)
+    .await?;
     let v: Version = serde_json::from_value(version)?;
     dependencies::validate(&v.requirements)?;
     for (name, path) in v.exports {
@@ -76,6 +84,8 @@ pub async fn validate_latest(tx: &mut Transaction<'_, Postgres>, id: &str) -> Re
         sqlx::query("LOCK TABLE artifact_imports IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut **tx)
             .await?;
+        // Check every dependency before disclosing pin or binding validation details.
+        resolve(tx, id, number, &actor).await?;
     }
     for (name, pin) in v.imports {
         let dep = Uuid::parse_str(&pin.artifact_id)?;
@@ -106,8 +116,17 @@ pub async fn validate_latest(tx: &mut Transaction<'_, Postgres>, id: &str) -> Re
     Ok(())
 }
 
-pub async fn resolve(tx: &mut Transaction<'_, Postgres>, id: &str, version: i32) -> Result<Graph> {
-    let root = (Uuid::parse_str(id)?, version);
+pub async fn resolve(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    version: i32,
+    actor: &str,
+) -> Result<Graph> {
+    ensure!(
+        !matches!(actor, "" | "public"),
+        "Build authorization required"
+    );
+    let root = (id, version);
     let mut graph = Graph {
         root: "m0".into(),
         ..Default::default()
@@ -118,8 +137,24 @@ pub async fn resolve(tx: &mut Transaction<'_, Postgres>, id: &str, version: i32)
     // Immutable pins can only point to previously saved versions.
     while let Some((id, version)) = pending.pop() {
         ensure!(version > 0, "Invalid version");
-        let json:Option<serde_json::Value>=sqlx::query_scalar("SELECT body->'versions'->($3::int-1) FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2")
-            .bind(crate::OWNER).bind(id).bind(version).fetch_optional(&mut **tx).await?.flatten();
+        let right = if (id, version) == root {
+            "edit"
+        } else {
+            "import"
+        };
+        let json: Option<serde_json::Value> = sqlx::query_scalar(
+            "SELECT body->'versions'->($3::int-1) FROM documents
+             WHERE owner_id=$1 AND kind='artifact' AND id=$2
+             AND can_access(principal,acl,$4,$5) FOR SHARE",
+        )
+        .bind(crate::OWNER)
+        .bind(id)
+        .bind(version)
+        .bind(actor)
+        .bind(right)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten();
         let v: Version = serde_json::from_value(json.context("Artifact version not found")?)?;
         if graph.modules.is_empty() {
             graph.shell_id = v.shell_id.clone();

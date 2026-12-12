@@ -3,6 +3,35 @@
     "submissions": { "kind": "relational", "collections": ["feedback"], "access": ["create"] },
     "snapshots": { "kind": "objects", "access": ["create"] }
   },
+  "policies": {
+    "submissions": {
+      "assignments": { "authenticated": ["submitter"], "public": ["submitter"] },
+      "roles": {
+        "grants": {
+          "submitter": [
+            { "collection": "feedback", "operations": ["create"], "scope": "all" }
+          ],
+          "reviewer": [
+            { "collection": "feedback", "operations": ["read"], "scope": "all" },
+            { "collection": "triage", "operations": ["read", "create", "update"], "fields": ["status", "notes"], "scope": "all" }
+          ]
+        }
+      }
+    },
+    "snapshots": {
+      "assignments": { "authenticated": ["submitter"], "public": ["submitter"] },
+      "roles": {
+        "grants": {
+          "submitter": [
+            { "prefix": "", "operations": ["create"], "scope": "all" }
+          ],
+          "reviewer": [
+            { "prefix": "", "operations": ["read"], "scope": "all" }
+          ]
+        }
+      }
+    }
+  },
   "schemas": {
     "submissions": {
       "feedback": {

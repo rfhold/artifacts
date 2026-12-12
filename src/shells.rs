@@ -54,9 +54,15 @@ impl ArtifactService for Catalog {
         &self,
         req: Request<crate::rpc::RevokeBrowsersRequest>,
     ) -> Result<Response<crate::rpc::RevokeBrowsersResponse>, Status> {
-        sqlx::query("DELETE FROM installations WHERE owner_id=$1 AND artifact_id=$2::text::uuid")
+        let id = uuid::Uuid::parse_str(&req.into_inner().id)
+            .map_err(|_| Status::invalid_argument("Invalid UUID"))?;
+        crate::access::allowed(&self.0, "artifact", id, "admin").await?;
+        sqlx::query("DELETE FROM installations i USING documents d
+            WHERE i.owner_id=$1 AND i.artifact_id=$2 AND d.owner_id=i.owner_id
+            AND d.kind='artifact' AND d.id=i.artifact_id AND can_access(d.principal,d.acl,$3,'admin')")
             .bind(crate::OWNER)
-            .bind(req.into_inner().id)
+            .bind(id)
+            .bind(crate::access::actor())
             .execute(&self.0)
             .await
             .map_err(crate::internal)?;

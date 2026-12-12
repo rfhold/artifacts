@@ -8,11 +8,15 @@ use serde_json::{Value, json};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
+mod policy;
 mod records;
+use crate::access::{actor, store_io};
+use policy::{Policy, denied, require};
 mod schema;
 #[cfg(test)]
 mod tests;
 mod tools;
+pub use policy::event_allowed;
 pub use tools::{call, tools};
 
 pub struct Service(pub Storage);
@@ -96,6 +100,8 @@ impl Item {
 
 #[derive(Default, Deserialize, Serialize)]
 struct Body {
+    #[serde(skip)]
+    policy: Policy,
     name: String,
     kind: String,
     items: Vec<Item>,
@@ -143,20 +149,19 @@ impl Snapshot {
     }
 
     async fn save(&mut self, storage: &Storage, remove: bool) -> Result<()> {
-        self.revision = storage
-            .write_document(Request::new(WriteDocumentRequest {
-                id: self.id.clone(),
-                kind: DocumentKind::Store as i32,
-                expected_revision: self.revision,
-                json: if remove {
-                    None
-                } else {
-                    Some(serde_json::to_string(&self.body).map_err(internal)?)
-                },
-            }))
-            .await?
-            .into_inner()
-            .revision;
+        self.revision = store_io(storage.write_document(Request::new(WriteDocumentRequest {
+            id: self.id.clone(),
+            kind: DocumentKind::Store as i32,
+            expected_revision: self.revision,
+            json: if remove {
+                None
+            } else {
+                Some(serde_json::to_string(&self.body).map_err(internal)?)
+            },
+        })))
+        .await?
+        .into_inner()
+        .revision;
         Ok(())
     }
 }
@@ -234,11 +239,16 @@ impl Body {
 
 impl Service {
     async fn load(&self, id: &str) -> Result<Snapshot> {
-        let row=sqlx::query_as("SELECT id::text, revision, body FROM documents WHERE owner_id=$1 AND kind='store' AND id=$2")
-            .bind(OWNER).bind(Uuid::parse_str(id).map_err(invalid)?)
+        let actor = actor();
+        let (revision,body,principal,acl,admin):(i32,Value,String,Value,bool)=sqlx::query_as("SELECT revision,body,principal,acl,can_access(principal,acl,$3,'admin') FROM documents WHERE owner_id=$1 AND kind='store' AND id=$2")
+            .bind(OWNER).bind(Uuid::parse_str(id).map_err(invalid)?).bind(&actor)
             .fetch_optional(&self.0.db).await.map_err(internal)?
-            .ok_or_else(||Status::not_found("Store not found"))?;
-        Snapshot::decode(row)
+            .ok_or_else(denied)?;
+        let mut policy = Policy::new(&actor, Some(&principal), &acl, admin)?;
+        policy.load_audience(&self.0.db).await?;
+        let mut doc = Snapshot::decode((id.to_string(), revision, body))?;
+        doc.body.policy = policy;
+        Ok(doc)
     }
 
     async fn objects(&self, id: &str) -> Result<Snapshot> {
@@ -304,8 +314,9 @@ impl StoreService for Service {
         req: Request<ListStoresRequest>,
     ) -> Result<Response<ListStoresResponse>> {
         let req = req.into_inner();
-        let rows=sqlx::query_as::<_,(String,i32,Value)>("SELECT id::text, revision, body FROM documents WHERE owner_id=$1 AND kind='store' ORDER BY id")
-            .bind(OWNER).fetch_all(&self.0.db).await.map_err(internal)?;
+        require(!matches!(actor().as_str(), "" | "public"))?;
+        let rows=sqlx::query_as::<_,(String,i32,Value)>("SELECT id::text, revision, body FROM documents WHERE owner_id=$1 AND kind='store' AND can_access(principal,acl,$2,'admin') ORDER BY id")
+            .bind(OWNER).bind(actor()).fetch_all(&self.0.db).await.map_err(internal)?;
         let (rows, next_cursor) = page(rows, &req.cursor, req.limit, |row| &row.0)?;
         let stores = rows
             .into_iter()
@@ -319,6 +330,7 @@ impl StoreService for Service {
 
     async fn get_store(&self, req: Request<GetStoreRequest>) -> Result<Response<GetStoreResponse>> {
         let doc = self.load(&req.into_inner().id).await?;
+        require(doc.body.policy.admin)?;
         Ok(Response::new(GetStoreResponse {
             store: Some(doc.store()?),
         }))
@@ -328,6 +340,7 @@ impl StoreService for Service {
         &self,
         req: Request<CreateStoreRequest>,
     ) -> Result<Response<CreateStoreResponse>> {
+        require(!matches!(actor().as_str(), "" | "public"))?;
         let mut doc = Snapshot {
             id: Uuid::new_v4().to_string(),
             revision: 0,
@@ -346,6 +359,9 @@ impl StoreService for Service {
     ) -> Result<Response<UpdateStoreResponse>> {
         let req = req.into_inner();
         let mut doc = self.load(&req.id).await?;
+        require(
+            doc.body.policy.admin && doc.body.items.iter().all(|i| doc.body.allows(i, "read")),
+        )?;
         check_revision(
             Some(&doc.revision.to_string()),
             Some(&req.expected_revision),
@@ -363,6 +379,7 @@ impl StoreService for Service {
     ) -> Result<Response<DeleteStoreResponse>> {
         let req = req.into_inner();
         let mut doc = self.load(&req.id).await?;
+        require(doc.body.policy.owner)?;
         check_revision(
             Some(&doc.revision.to_string()),
             Some(&req.expected_revision),
@@ -379,7 +396,7 @@ impl StoreService for Service {
         let body = self.load(&req.store_id).await?.body;
         let path = records::path(&body.relational()?, required(req.key)?)?;
         Ok(Response::new(GetRecordResponse {
-            record: Some(body.item(&path)?.record()?),
+            record: Some(body.readable(&path)?.record()?),
         }))
     }
 
@@ -418,11 +435,12 @@ impl StoreService for Service {
     ) -> Result<Response<ListObjectsResponse>> {
         let req = req.into_inner();
         let doc = self.objects(&req.store_id).await?;
+        require(doc.body.policy.can_list(true, &req.prefix))?;
         let mut items: Vec<_> = doc
             .body
             .items
             .iter()
-            .filter(|i| i.path.starts_with(&req.prefix))
+            .filter(|i| i.path.starts_with(&req.prefix) && doc.body.allows(i, "read"))
             .collect();
         items.sort_by_key(|i| &i.path);
         let (items, next_cursor) = page(items, &req.cursor, req.limit, |i| &i.path)?;
@@ -443,19 +461,17 @@ impl StoreService for Service {
         let req = req.into_inner();
         let key = required(req.key)?;
         let doc = self.objects(&key.store_id).await?;
-        let item = doc.body.item(&key.key)?;
+        let item = doc.body.readable(&key.key)?;
         if let Some(revision) = req.revision {
             check_revision(Some(&item.revision), Some(&revision))?
         }
         let object = self.info(&doc.id, item).await?;
-        let data = self
-            .0
-            .get_blob(Request::new(GetBlobRequest {
-                sha256: required(item.data["sha256"].as_str())?.into(),
-            }))
-            .await?
-            .into_inner()
-            .data;
+        let data = store_io(self.0.get_blob(Request::new(GetBlobRequest {
+            sha256: required(item.data["sha256"].as_str())?.into(),
+        })))
+        .await?
+        .into_inner()
+        .data;
         Ok(Response::new(ReadObjectResponse {
             object: Some(object),
             data,
@@ -470,15 +486,30 @@ impl StoreService for Service {
         let key = required(req.key)?;
         validate_object_path(&key.key)?;
         let mut doc = self.objects(&key.store_id).await?;
+        let guard = if req.expected_revision.is_some() {
+            let prior = doc.body.item(&key.key).map_err(|_| denied())?;
+            require(doc.body.allows(prior, "update"))?;
+            prior.guard().clone()
+        } else {
+            let guard = doc.body.policy.creator();
+            require(
+                doc.body
+                    .policy
+                    .permits(true, &key.key, "create", &guard, &[]),
+            )?;
+            guard
+        };
         let index = doc.body.check(&key.key, req.expected_revision.as_deref())?;
         let size = req.data.len();
-        let hash = self
-            .0
-            .put_blob(Request::new(PutBlobRequest { data: req.data }))
-            .await?
-            .into_inner()
-            .sha256;
+        let hash = store_io(
+            self.0
+                .put_blob(Request::new(PutBlobRequest { data: req.data })),
+        )
+        .await?
+        .into_inner()
+        .sha256;
         let mut item = Item::new(key.key, json!({"sha256":hash,"type":req.content_type}));
+        item.extra.insert("guard".into(), guard);
         item.extra.insert("size".into(), json!(size));
         item.touch();
         let object = self.info(&doc.id, &item).await?;
@@ -496,6 +527,15 @@ impl StoreService for Service {
         let req = req.into_inner();
         let key = required(req.key)?;
         let mut doc = self.objects(&key.store_id).await?;
+        let source = doc.body.readable(&key.key)?;
+        require(
+            doc.body.allows(source, "move")
+                && ["move", "create"].iter().all(|op| {
+                    doc.body
+                        .policy
+                        .permits(true, &req.destination, op, source.guard(), &[])
+                }),
+        )?;
         let item = doc
             .body
             .move_object(&key.key, req.destination, &req.expected_revision)?;
@@ -513,6 +553,11 @@ impl StoreService for Service {
         let req = req.into_inner();
         let key = required(req.key)?;
         let mut doc = self.objects(&key.store_id).await?;
+        require(
+            doc.body
+                .item(&key.key)
+                .is_ok_and(|item| doc.body.allows(item, "delete")),
+        )?;
         doc.body.delete(&key.key, &req.expected_revision)?;
         doc.save(&self.0, false).await?;
         Ok(Response::new(DeleteObjectResponse {}))

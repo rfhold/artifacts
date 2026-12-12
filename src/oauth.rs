@@ -1,7 +1,7 @@
 mod provider;
 
 use crate::{
-    OWNER, internal,
+    OWNER, access, internal,
     rpc::{connection_service_server::ConnectionService, *},
 };
 use axum::{
@@ -72,15 +72,31 @@ fn missing() -> Status {
     Status::not_found("Connection or authorization flow not found")
 }
 
+fn callback_url() -> String {
+    format!("{}/oauth/callback", crate::identity::origin())
+}
+
+pub fn client_metadata() -> serde_json::Value {
+    provider::client_metadata(&callback_url())
+}
+
+fn associated_data(id: Uuid, actor: &str) -> Vec<u8> {
+    let mut data = id.as_bytes().to_vec();
+    // The explicitly mapped legacy owner retains the original ciphertext format.
+    if actor != "default" {
+        data.extend_from_slice(actor.as_bytes());
+    }
+    data
+}
+
 impl Service {
     pub fn new(db: PgPool) -> anyhow::Result<Self> {
         use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
         let path = env::var("OAUTH_KEY_PATH").unwrap_or_else(|_| ".oauth.key".into());
-        let callback = env::var("OAUTH_CALLBACK_URL")
-            .unwrap_or_else(|_| "http://localhost:8080/oauth/callback".into());
+        let callback = env::var("OAUTH_CALLBACK_URL").unwrap_or_else(|_| callback_url());
         anyhow::ensure!(
-            provider::url(&callback)?.path() == "/oauth/callback",
-            "Invalid callback path"
+            callback == callback_url() && provider::url(&callback)?.path() == "/oauth/callback",
+            "OAUTH_CALLBACK_URL must match ARTIFACTS_ORIGIN/oauth/callback"
         );
         match fs::OpenOptions::new()
             .write(true)
@@ -114,27 +130,45 @@ impl Service {
         })
     }
 
-    fn seal(&self, id: Uuid, secrets: &Secrets) -> Result<Vec<u8>, Status> {
+    async fn actor(&self) -> Result<String, Status> {
+        let actor = access::actor();
+        if matches!(actor.as_str(), "" | "public")
+            || (actor == "default"
+                && !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM users WHERE id='default' AND issuer=$1 AND subject=$2)",
+                )
+                .bind(env::var("OIDC_ISSUER").ok())
+                .bind(env::var("ARTIFACTS_LEGACY_SUBJECT").ok().filter(|s| !s.is_empty()))
+                .fetch_one(&self.db)
+                .await
+                .map_err(internal)?)
+        {
+            return Err(Status::unauthenticated("Sign in to use MCP connections"));
+        }
+        Ok(actor)
+    }
+
+    fn seal(&self, id: Uuid, actor: &str, secrets: &Secrets) -> Result<Vec<u8>, Status> {
         let nonce = random::<12>()?;
         let mut bytes = serde_json::to_vec(secrets).map_err(internal)?;
         self.key
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(id.as_bytes()),
+                Aad::from(associated_data(id, actor)),
                 &mut bytes,
             )
             .map_err(|_| Status::internal("Cannot encrypt credentials"))?;
         Ok([nonce.as_slice(), &bytes].concat())
     }
 
-    fn open(&self, id: Uuid, mut bytes: Vec<u8>) -> Result<Secrets, Status> {
+    fn open(&self, id: Uuid, actor: &str, mut bytes: Vec<u8>) -> Result<Secrets, Status> {
         let invalid = || Status::internal("Cannot read credentials. Check the OAuth key.");
         let (nonce, data) = bytes.split_at_mut_checked(12).ok_or_else(invalid)?;
         let plaintext = self
             .key
             .open_in_place(
                 Nonce::try_assume_unique_for_key(nonce).map_err(|_| invalid())?,
-                Aad::from(id.as_bytes()),
+                Aad::from(associated_data(id, actor)),
                 data,
             )
             .map_err(|_| invalid())?;
@@ -145,40 +179,52 @@ impl Service {
     async fn lock(
         &self,
         id: Uuid,
-    ) -> Result<(Transaction<'_, Postgres>, Remote, Option<Secrets>), Status> {
+        actor: &str,
+        required_status: Option<&str>,
+    ) -> Result<(Transaction<'_, Postgres>, Remote, Option<(Secrets, Uuid)>), Status> {
+        access::allowed(&self.db, "connection", id, "view").await?;
         let mut tx = self.db.begin().await.map_err(internal)?;
-        let body:serde_json::Value=sqlx::query_scalar("SELECT body FROM documents WHERE owner_id=$1 AND kind='connection' AND id=$2 FOR UPDATE")
-            .bind(OWNER).bind(id).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
-        let encrypted: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT secrets FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2",
+        let body:serde_json::Value=sqlx::query_scalar("SELECT body FROM documents WHERE owner_id=$1 AND kind='connection' AND id=$2 AND can_access(principal,acl,$3,'view') FOR UPDATE")
+            .bind(OWNER).bind(id).bind(actor).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
+        let encrypted: Option<(Vec<u8>, Uuid)> = sqlx::query_as(
+            "SELECT secrets,grant_id FROM connection_oauth
+             WHERE owner_id=$1 AND connection_id=$2 AND actor=$3
+               AND ($4::text IS NULL OR status=$4) FOR UPDATE",
         )
         .bind(OWNER)
         .bind(id)
+        .bind(actor)
+        .bind(required_status)
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
         Ok((
             tx,
             serde_json::from_value(body).map_err(internal)?,
-            encrypted.map(|b| self.open(id, b)).transpose()?,
+            encrypted
+                .map(|(b, grant_id)| self.open(id, actor, b).map(|s| (s, grant_id)))
+                .transpose()?,
         ))
     }
 
     async fn complete(&self, query: Callback) -> Result<(), Status> {
+        let actor = self.actor().await?;
         let hash = Sha256::digest(query.state).to_vec();
         let id: Uuid = sqlx::query_scalar(
-            "SELECT connection_id FROM connection_oauth WHERE owner_id=$1 AND state_hash=$2",
+            "SELECT connection_id FROM connection_oauth WHERE owner_id=$1 AND state_hash=$2 AND actor=$3",
         )
         .bind(OWNER)
         .bind(&hash)
+        .bind(&actor)
         .fetch_optional(&self.db)
         .await
         .map_err(internal)?
         .ok_or_else(missing)?;
-        let (mut tx, remote, secrets) = self.lock(id).await?;
-        let mut secrets = secrets.ok_or_else(missing)?;
-        let valid:bool=sqlx::query_scalar("SELECT expires_at>clock_timestamp() FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND state_hash=$3 AND status='pending'")
-            .bind(OWNER).bind(id).bind(hash).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
+        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("pending")).await?;
+        let (mut secrets, _) = secrets.ok_or_else(missing)?;
+        secrets.grant = None;
+        let valid:bool=sqlx::query_scalar("SELECT expires_at>clock_timestamp() FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND state_hash=$3 AND status='pending' AND actor=$4")
+            .bind(OWNER).bind(id).bind(hash).bind(&actor).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
         let verifier = secrets.verifier.take().ok_or_else(missing)?;
         let client = secrets.pending_client.take().unwrap_or_else(|| {
             let mut client = secrets.client.clone();
@@ -188,6 +234,7 @@ impl Service {
         let status = if !valid {
             "expired"
         } else if query.error.is_none()
+            && client.callback == self.callback
             && client.accepts_issuer(query.iss.as_deref())
             && let Some(code) = query.code.filter(|s| !s.is_empty())
             && let Ok(grant) = client
@@ -200,8 +247,8 @@ impl Service {
         } else {
             "failed"
         };
-        sqlx::query("UPDATE connection_oauth SET secrets=$3,state_hash=NULL,status=$4 WHERE owner_id=$1 AND connection_id=$2")
-            .bind(OWNER).bind(id).bind(self.seal(id,&secrets)?).bind(status).execute(&mut *tx).await.map_err(internal)?;
+        sqlx::query("UPDATE connection_oauth SET secrets=$3,state_hash=NULL,status=$4,grant_id=gen_random_uuid() WHERE owner_id=$1 AND connection_id=$2 AND actor=$5")
+            .bind(OWNER).bind(id).bind(self.seal(id,&actor,&secrets)?).bind(status).bind(&actor).execute(&mut *tx).await.map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         if status != "authorized" {
             return Err(Status::unauthenticated("Authorization failed"));
@@ -212,12 +259,13 @@ impl Service {
     fn connection(
         &self,
         id: Uuid,
+        actor: &str,
         body: serde_json::Value,
         encrypted: Option<Vec<u8>>,
     ) -> Result<Connection, Status> {
         let remote: Remote = serde_json::from_value(body).map_err(internal)?;
         let grant = encrypted
-            .map(|b| self.open(id, b))
+            .map(|b| self.open(id, actor, b))
             .transpose()?
             .and_then(|s| s.grant)
             .filter(|g| !g.expired() || g.refresh.is_some());
@@ -251,8 +299,9 @@ fn builtin() -> Connection {
 }
 
 const CONNECTIONS: &str = "SELECT d.id,d.body,o.secrets FROM documents d
-    LEFT JOIN connection_oauth o ON d.owner_id=o.owner_id AND d.id=o.connection_id
-    WHERE d.owner_id=$1 AND d.kind='connection'";
+    LEFT JOIN connection_oauth o ON d.owner_id=o.owner_id AND d.id=o.connection_id AND o.actor=$2
+        AND o.status='authorized'
+    WHERE d.owner_id=$1 AND d.kind='connection' AND can_access(d.principal,d.acl,$2,'view')";
 
 #[derive(Deserialize)]
 pub struct Callback {
@@ -287,6 +336,7 @@ impl ConnectionService for Service {
         &self,
         req: Request<ListConnectionsRequest>,
     ) -> Result<Response<ListConnectionsResponse>, Status> {
+        let actor = self.actor().await?;
         let req = req.into_inner();
         let limit = if req.limit == 0 {
             50
@@ -303,9 +353,10 @@ impl ConnectionService for Service {
             id => Some(uuid(id)?),
         };
         let rows = sqlx::query_as(&format!(
-            "{CONNECTIONS} AND ($2::uuid IS NULL OR d.id>$2) ORDER BY d.id LIMIT $3"
+            "{CONNECTIONS} AND ($3::uuid IS NULL OR d.id>$3) ORDER BY d.id LIMIT $4"
         ))
         .bind(OWNER)
+        .bind(&actor)
         .bind(after)
         .bind((limit + 1 - connections.len()) as i64)
         .fetch_all(&self.db)
@@ -318,7 +369,7 @@ impl ConnectionService for Service {
                     connections,
                 }));
             }
-            connections.push(self.connection(id, body, secrets)?);
+            connections.push(self.connection(id, &actor, body, secrets)?);
         }
         Ok(Response::new(ListConnectionsResponse {
             connections,
@@ -330,18 +381,22 @@ impl ConnectionService for Service {
         &self,
         req: Request<GetConnectionRequest>,
     ) -> Result<Response<GetConnectionResponse>, Status> {
+        let actor = self.actor().await?;
         let id = req.into_inner().id;
         let connection = if id == "artifacts" {
             builtin()
         } else {
-            let (id, body, secrets) = sqlx::query_as(&format!("{CONNECTIONS} AND d.id=$2"))
+            let id = uuid(&id)?;
+            access::allowed(&self.db, "connection", id, "view").await?;
+            let (id, body, secrets) = sqlx::query_as(&format!("{CONNECTIONS} AND d.id=$3"))
                 .bind(OWNER)
-                .bind(uuid(&id)?)
+                .bind(&actor)
+                .bind(id)
                 .fetch_optional(&self.db)
                 .await
                 .map_err(internal)?
                 .ok_or_else(missing)?;
-            self.connection(id, body, secrets)?
+            self.connection(id, &actor, body, secrets)?
         };
         Ok(Response::new(GetConnectionResponse {
             connection: Some(connection),
@@ -352,37 +407,32 @@ impl ConnectionService for Service {
         &self,
         req: Request<StartOAuthRequest>,
     ) -> Result<Response<StartOAuthResponse>, Status> {
+        let actor = self.actor().await?;
         let id = uuid(&req.into_inner().connection_id)?;
-        let (mut tx, remote, existing) = self.lock(id).await?;
+        // Registration may be reused across flows, but never carry forward a token.
+        let (mut tx, remote, existing) = self.lock(id, &actor, None).await?;
+        let existing = existing.map(|(s, _)| s.pending_client.unwrap_or(s.client));
         if remote.auth != "dcr" {
-            return Err(Status::failed_precondition("Select OAuth DCR first"));
+            return Err(Status::failed_precondition("Select OAuth first"));
         }
-        let client = Registration::register(
-            &self.http,
-            &remote,
-            &self.callback,
-            existing
-                .as_ref()
-                .map(|s| s.pending_client.as_ref().unwrap_or(&s.client)),
-        )
-        .await?;
+        let client =
+            Registration::register(&self.http, &remote, &self.callback, existing.as_ref()).await?;
         let flow = Uuid::new_v4();
         let state = URL_SAFE_NO_PAD.encode(random::<32>()?);
         let verifier = URL_SAFE_NO_PAD.encode(random::<32>()?);
         let authorization_url = client.authorize(&state, &verifier)?;
-        let mut secrets = existing.unwrap_or_else(|| Secrets {
+        let secrets = Secrets {
             client: client.clone(),
-            pending_client: None,
+            pending_client: Some(client),
             grant: None,
-            verifier: None,
-        });
-        secrets.pending_client = Some(client);
-        secrets.verifier = Some(verifier);
+            verifier: Some(verifier),
+        };
         let seconds = now() + 600;
-        sqlx::query("INSERT INTO connection_oauth(owner_id,connection_id,secrets,flow_id,state_hash,expires_at,status)
-            VALUES ($1,$2,$3,$4,$5,to_timestamp($6),'pending')
-            ON CONFLICT (owner_id,connection_id) DO UPDATE SET secrets=$3,flow_id=$4,state_hash=$5,expires_at=excluded.expires_at,status='pending'")
-            .bind(OWNER).bind(id).bind(self.seal(id,&secrets)?).bind(flow).bind(Sha256::digest(state).to_vec()).bind(seconds as f64).execute(&mut *tx).await.map_err(internal)?;
+        sqlx::query("INSERT INTO connection_oauth(owner_id,connection_id,secrets,flow_id,state_hash,expires_at,status,actor)
+            VALUES ($1,$2,$3,$4,$5,to_timestamp($6),'pending',$7)
+            ON CONFLICT (owner_id,connection_id,actor) DO UPDATE SET secrets=$3,flow_id=$4,state_hash=$5,
+                expires_at=excluded.expires_at,status='pending',grant_id=excluded.grant_id")
+            .bind(OWNER).bind(id).bind(self.seal(id,&actor,&secrets)?).bind(flow).bind(Sha256::digest(state).to_vec()).bind(seconds as f64).bind(&actor).execute(&mut *tx).await.map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         Ok(Response::new(StartOAuthResponse {
             flow_id: flow.to_string(),
@@ -396,8 +446,10 @@ impl ConnectionService for Service {
         req: Request<GetOAuthFlowRequest>,
     ) -> Result<Response<GetOAuthFlowResponse>, Status> {
         let flow = uuid(&req.into_inner().flow_id)?;
-        let status:String=sqlx::query_scalar("SELECT CASE WHEN status='pending' AND expires_at<=now() THEN 'expired' ELSE status END FROM connection_oauth WHERE owner_id=$1 AND flow_id=$2")
-            .bind(OWNER).bind(flow).fetch_optional(&self.db).await.map_err(internal)?.ok_or_else(missing)?;
+        let status:String=sqlx::query_scalar("SELECT CASE WHEN status='pending' AND expires_at<=now() THEN 'expired' ELSE status END
+            FROM connection_oauth o JOIN documents d ON d.owner_id=o.owner_id AND d.kind='connection' AND d.id=o.connection_id
+            WHERE o.owner_id=$1 AND flow_id=$2 AND o.actor=$3 AND can_access(d.principal,d.acl,$3,'view')")
+            .bind(OWNER).bind(flow).bind(self.actor().await?).fetch_optional(&self.db).await.map_err(internal)?.ok_or_else(missing)?;
         let status = match status.as_str() {
             "pending" => AuthorizationStatus::Pending,
             "authorized" => AuthorizationStatus::Authorized,
@@ -415,22 +467,28 @@ impl ConnectionService for Service {
         &self,
         req: Request<DisconnectOAuthRequest>,
     ) -> Result<Response<DisconnectOAuthResponse>, Status> {
+        let actor = self.actor().await?;
         let id = uuid(&req.into_inner().connection_id)?;
+        access::allowed(&self.db, "connection", id, "view").await?;
         let mut tx = self.db.begin().await.map_err(internal)?;
         sqlx::query(
-            "SELECT id FROM documents WHERE owner_id=$1 AND kind='connection' AND id=$2 FOR UPDATE",
+            "SELECT id FROM documents WHERE owner_id=$1 AND kind='connection' AND id=$2 AND can_access(principal,acl,$3,'view') FOR UPDATE",
         )
         .bind(OWNER)
         .bind(id)
+        .bind(&actor)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?.ok_or_else(missing)?;
+        sqlx::query(
+            "DELETE FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND actor=$3",
+        )
+        .bind(OWNER)
+        .bind(id)
+        .bind(&actor)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
-        sqlx::query("DELETE FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2")
-            .bind(OWNER)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         Ok(Response::new(DisconnectOAuthResponse {}))
     }
@@ -439,6 +497,7 @@ impl ConnectionService for Service {
         &self,
         req: Request<TestConnectionRequest>,
     ) -> Result<Response<TestConnectionResponse>, Status> {
+        self.actor().await?;
         let id = req.into_inner().connection_id;
         let server_name = if id == "artifacts" {
             "Artifacts".into()
@@ -461,13 +520,56 @@ impl ConnectionService for Service {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct GrantLease {
+    db: PgPool,
+    id: Uuid,
+    actor: String,
+    endpoint: String,
+    grant_id: Option<Uuid>,
+}
+
+impl GrantLease {
+    // Streams can outlive the request's task-local actor.
+    pub(crate) async fn check(&self) -> Result<(), Status> {
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT FROM documents d WHERE d.owner_id=$1 AND d.kind='connection' AND d.id=$2
+                AND can_access(d.principal,d.acl,$3,'view') AND d.body->>'endpoint'=$4
+                AND ($3<>'default' OR EXISTS(SELECT FROM users WHERE id=$3 AND issuer=$6 AND subject=$7))
+                AND (($5::uuid IS NULL AND d.body->>'auth'='none')
+                  OR (d.body->>'auth'='dcr' AND EXISTS(
+                    SELECT FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2
+                      AND actor=$3 AND grant_id=$5 AND status='authorized'))))",
+        )
+        .bind(OWNER)
+        .bind(self.id)
+        .bind(&self.actor)
+        .bind(&self.endpoint)
+        .bind(self.grant_id)
+        .bind(env::var("OIDC_ISSUER").ok())
+        .bind(env::var("ARTIFACTS_LEGACY_SUBJECT").ok().filter(|s| !s.is_empty()))
+        .fetch_one(&self.db)
+        .await
+        .map_err(internal)?;
+        if !allowed {
+            return Err(Status::permission_denied("MCP connection access changed"));
+        }
+        Ok(())
+    }
+}
+
 impl Service {
-    pub(crate) async fn credentials(&self, id: &str) -> Result<(url::Url, Option<String>), Status> {
+    pub(crate) async fn credentials(
+        &self,
+        id: &str,
+    ) -> Result<(url::Url, Option<String>, GrantLease), Status> {
+        let actor = self.actor().await?;
         let id = uuid(id)?;
-        let (mut tx, remote, secrets) = self.lock(id).await?;
-        let token = if remote.auth == "dcr" {
+        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("authorized")).await?;
+        let (token, grant_id) = if remote.auth == "dcr" {
             let auth = || Status::unauthenticated("Authorize this server first");
-            let mut secrets = secrets.ok_or_else(auth)?;
+            let (mut secrets, grant_id) = secrets.ok_or_else(auth)?;
             let grant = secrets.grant.as_ref().ok_or_else(auth)?;
             if grant.expired() {
                 let refreshed = secrets
@@ -479,25 +581,149 @@ impl Service {
                     Err(e) if e.code() == tonic::Code::Unauthenticated => None,
                     Err(e) => return Err(e),
                 };
-                sqlx::query(
-                    "UPDATE connection_oauth SET secrets=$3 WHERE owner_id=$1 AND connection_id=$2",
+                let updated = sqlx::query(
+                    "UPDATE connection_oauth SET secrets=$3,
+                       status=CASE WHEN $5 THEN 'expired' ELSE status END,
+                       grant_id=CASE WHEN $5 THEN gen_random_uuid() ELSE grant_id END
+                     WHERE owner_id=$1 AND connection_id=$2 AND actor=$4
+                       AND grant_id=$6 AND status='authorized'",
                 )
                 .bind(OWNER)
                 .bind(id)
-                .bind(self.seal(id, &secrets)?)
+                .bind(self.seal(id, &actor, &secrets)?)
+                .bind(&actor)
+                .bind(secrets.grant.is_none())
+                .bind(grant_id)
                 .execute(&mut *tx)
                 .await
                 .map_err(internal)?;
+                if updated.rows_affected() != 1 {
+                    return Err(auth());
+                }
                 if secrets.grant.is_none() {
                     tx.commit().await.map_err(internal)?;
                     return Err(Status::unauthenticated("Grant expired. Authorize again."));
                 }
             }
-            secrets.grant.map(|g| g.access)
+            (secrets.grant.map(|g| g.access), Some(grant_id))
+        } else if remote.auth == "none" {
+            (None, None)
         } else {
-            None
+            return Err(Status::failed_precondition(
+                "Unknown connection authentication",
+            ));
         };
         tx.commit().await.map_err(internal)?;
-        Ok((provider::url(&remote.endpoint)?, token))
+        Ok((
+            provider::url(&remote.endpoint)?,
+            token,
+            GrantLease {
+                db: self.db.clone(),
+                id,
+                actor,
+                endpoint: remote.endpoint,
+                grant_id,
+            },
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service(db: PgPool) -> Service {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        Service {
+            db,
+            key: Arc::new(LessSafeKey::new(
+                UnboundKey::new(&AES_256_GCM, &[0; 32]).unwrap(),
+            )),
+            http: reqwest::Client::new(),
+            mcp_http: reqwest::Client::new(),
+            callback: "https://example.org/oauth/callback".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn credentials_are_bound_to_actor_and_connection() {
+        let service = service(PgPool::connect_lazy("postgres://localhost/artifacts").unwrap());
+        assert!(service.actor().await.is_err());
+        assert!(
+            access::as_actor("public".into(), service.actor())
+                .await
+                .is_err()
+        );
+        let id = Uuid::new_v4();
+        let secrets: Secrets = serde_json::from_value(serde_json::json!({
+            "client":{"issuer":"iss","resource":"resource","callback":service.callback,
+                      "client_id":"client","authorization":"auth","token":"token"},
+            "grant":{"access":"private","scopes":[]}
+        }))
+        .unwrap();
+        for actor in ["alice", "default"] {
+            let sealed = service.seal(id, actor, &secrets).unwrap();
+            assert!(service.open(id, "bob", sealed.clone()).is_err());
+            assert!(service.open(Uuid::new_v4(), actor, sealed.clone()).is_err());
+            assert_eq!(
+                service
+                    .open(id, actor, sealed)
+                    .unwrap()
+                    .grant
+                    .unwrap()
+                    .access,
+                "private"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a migrated disposable OAUTH_FIXTURE_DATABASE_URL"]
+    async fn stale_tokens_do_not_survive_expiry_or_reauthorization() -> anyhow::Result<()> {
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&env::var("OAUTH_FIXTURE_DATABASE_URL")?)
+            .await?;
+        let service = service(db.clone());
+        let id = Uuid::new_v4();
+        let secrets: Secrets = serde_json::from_value(serde_json::json!({
+            "client":{"issuer":"iss","resource":"resource","callback":service.callback,
+                      "client_id":"client","authorization":"auth","token":"token"},
+            "grant":{"access":"stale","scopes":["read"]}
+        }))?;
+        sqlx::raw_sql("CREATE TEMP TABLE documents (LIKE public.documents INCLUDING DEFAULTS);
+            CREATE TEMP TABLE connection_oauth (LIKE public.connection_oauth INCLUDING DEFAULTS INCLUDING GENERATED)")
+            .execute(&db).await?;
+        sqlx::query("INSERT INTO pg_temp.documents(owner_id,kind,id,principal,body) VALUES($1,'connection',$2,'alice',$3)")
+            .bind(OWNER).bind(id).bind(serde_json::json!({"auth":"dcr","endpoint":"https://example.org/mcp",
+                "displayName":"fixture","requestedScopes":["read"]})).execute(&db).await?;
+        sqlx::query(
+            "INSERT INTO pg_temp.connection_oauth(owner_id,connection_id,actor,secrets,status)
+                     VALUES($1,$2,'alice',$3,'authorized')",
+        )
+        .bind(OWNER)
+        .bind(id)
+        .bind(service.seal(id, "alice", &secrets)?)
+        .execute(&db)
+        .await?;
+        access::as_actor("alice".into(), async {
+            let id = id.to_string();
+            let (_, _, lease) = service.credentials(&id).await?;
+            lease.check().await?;
+            for status in ["expired", "pending", "failed"] {
+                sqlx::query("UPDATE pg_temp.connection_oauth SET status=$1")
+                    .bind(status).execute(&db).await?;
+                assert!(lease.check().await.is_err());
+                assert!(matches!(service.credentials(&id).await, Err(s) if s.code()==tonic::Code::Unauthenticated));
+                let response = service.get_connection(Request::new(GetConnectionRequest { id: id.clone() })).await?;
+                let connection = response.into_inner().connection.unwrap();
+                assert!(!connection.authorized && connection.granted_scopes.is_empty());
+            }
+            sqlx::query("UPDATE pg_temp.connection_oauth SET status='authorized',grant_id=gen_random_uuid()")
+                .execute(&db).await?;
+            assert!(lease.check().await.is_err());
+            service.credentials(&id).await?.2.check().await?;
+            Ok(())
+        }).await
     }
 }
