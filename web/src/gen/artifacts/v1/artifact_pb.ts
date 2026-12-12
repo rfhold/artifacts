@@ -14,46 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file artifacts/v1/artifact.proto.
  */
 export const file_artifacts_v1_artifact: GenFile = /*@__PURE__*/
-  fileDesc("ChthcnRpZmFjdHMvdjEvYXJ0aWZhY3QucHJvdG8SDGFydGlmYWN0cy52MSIgChJQYWlyQnJvd3NlclJlcXVlc3QSCgoCaWQYASABKAkiMwoTUGFpckJyb3dzZXJSZXNwb25zZRIOCgZvcmlnaW4YASABKAkSDAoEY29kZRgCIAEoCSIjChVSZXZva2VCcm93c2Vyc1JlcXVlc3QSCgoCaWQYASABKAkiGAoWUmV2b2tlQnJvd3NlcnNSZXNwb25zZSKKAQoFU2hlbGwSCgoCaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEhYKDmJyaWRnZV92ZXJzaW9uGAMgASgJEhgKEGVudHJ5X2V4dGVuc2lvbnMYBCADKAkSFQoNZGVmYXVsdF9lbnRyeRgFIAEoCRIWCg5zdGFydGVyX3NvdXJjZRgGIAEoCSITChFMaXN0U2hlbGxzUmVxdWVzdCI5ChJMaXN0U2hlbGxzUmVzcG9uc2USIwoGc2hlbGxzGAEgAygLMhMuYXJ0aWZhY3RzLnYxLlNoZWxsIs4BCghBcnRpZmFjdBIKCgJpZBgBIAEoCRINCgV0aXRsZRgCIAEoCRIQCghzaGVsbF9pZBgDIAEoCRIQCghyZXZpc2lvbhgEIAEoCRIuCgp1cGRhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIZChFsYXRlc3RfdmVyc2lvbl9pZBgGIAEoCRIgChNwcm9tb3RlZF92ZXJzaW9uX2lkGAcgASgJSACIAQFCFgoUX3Byb21vdGVkX3ZlcnNpb25faWQiXQoPQXJ0aWZhY3RWZXJzaW9uEgoKAmlkGAEgASgJEg4KBm51bWJlchgCIAEoBBIuCgpjcmVhdGVkX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJIChtMaXN0QXJ0aWZhY3RWZXJzaW9uc1JlcXVlc3QSCgoCaWQYASABKAkSDgoGY3Vyc29yGAIgASgJEg0KBWxpbWl0GAMgASgNImQKHExpc3RBcnRpZmFjdFZlcnNpb25zUmVzcG9uc2USLwoIdmVyc2lvbnMYASADKAsyHS5hcnRpZmFjdHMudjEuQXJ0aWZhY3RWZXJzaW9uEhMKC25leHRfY3Vyc29yGAIgASgJIloKHVByb21vdGVBcnRpZmFjdFZlcnNpb25SZXF1ZXN0EgoKAmlkGAEgASgJEhIKCnZlcnNpb25faWQYAiABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKAkibgoeUHJvbW90ZUFydGlmYWN0VmVyc2lvblJlc3BvbnNlEigKCGFydGlmYWN0GAEgASgLMhYuYXJ0aWZhY3RzLnYxLkFydGlmYWN0EiIKBWJ1aWxkGAIgASgLMhMuYXJ0aWZhY3RzLnYxLkJ1aWxkItABCgxBcnRpZmFjdFNwZWMSDQoFdGl0bGUYASABKAkSEAoIc2hlbGxfaWQYAiABKAkSEgoKZW50cnlfcGF0aBgDIAEoCRI0CgVmaWxlcxgEIAMoCzIlLmFydGlmYWN0cy52MS5BcnRpZmFjdFNwZWMuRmlsZXNFbnRyeRInCghiaW5kaW5ncxgFIAMoCzIVLmFydGlmYWN0cy52MS5CaW5kaW5nGiwKCkZpbGVzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgMOgI4ASKMAQoHQmluZGluZxINCgVhbGlhcxgBIAEoCRIVCg1jb25uZWN0aW9uX2lkGAIgASgJEjEKCm9wZXJhdGlvbnMYAyADKA4yHS5hcnRpZmFjdHMudjEuQnJpZGdlT3BlcmF0aW9uEg0KBXRvb2xzGAQgAygJEhkKEXJlc291cmNlX3ByZWZpeGVzGAUgAygJIjUKFExpc3RBcnRpZmFjdHNSZXF1ZXN0Eg4KBmN1cnNvchgBIAEoCRINCgVsaW1pdBgCIAEoDSJXChVMaXN0QXJ0aWZhY3RzUmVzcG9uc2USKQoJYXJ0aWZhY3RzGAEgAygLMhYuYXJ0aWZhY3RzLnYxLkFydGlmYWN0EhMKC25leHRfY3Vyc29yGAIgASgJIkgKEkdldEFydGlmYWN0UmVxdWVzdBIKCgJpZBgBIAEoCRIXCgp2ZXJzaW9uX2lkGAIgASgJSACIAQFCDQoLX3ZlcnNpb25faWQimQEKE0dldEFydGlmYWN0UmVzcG9uc2USKAoIYXJ0aWZhY3QYASABKAsyFi5hcnRpZmFjdHMudjEuQXJ0aWZhY3QSKAoEc3BlYxgCIAEoCzIaLmFydGlmYWN0cy52MS5BcnRpZmFjdFNwZWMSLgoHdmVyc2lvbhgDIAEoCzIdLmFydGlmYWN0cy52MS5BcnRpZmFjdFZlcnNpb24iQQoVQ3JlYXRlQXJ0aWZhY3RSZXF1ZXN0EigKBHNwZWMYASABKAsyGi5hcnRpZmFjdHMudjEuQXJ0aWZhY3RTcGVjIkIKFkNyZWF0ZUFydGlmYWN0UmVzcG9uc2USKAoIYXJ0aWZhY3QYASABKAsyFi5hcnRpZmFjdHMudjEuQXJ0aWZhY3QiaAoVVXBkYXRlQXJ0aWZhY3RSZXF1ZXN0EgoKAmlkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgJEigKBHNwZWMYAyABKAsyGi5hcnRpZmFjdHMudjEuQXJ0aWZhY3RTcGVjIkIKFlVwZGF0ZUFydGlmYWN0UmVzcG9uc2USKAoIYXJ0aWZhY3QYASABKAsyFi5hcnRpZmFjdHMudjEuQXJ0aWZhY3QiPgoVRGVsZXRlQXJ0aWZhY3RSZXF1ZXN0EgoKAmlkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgJIhgKFkRlbGV0ZUFydGlmYWN0UmVzcG9uc2UiSwoVTGF1bmNoQXJ0aWZhY3RSZXF1ZXN0EgoKAmlkGAEgASgJEhcKCnZlcnNpb25faWQYAiABKAlIAIgBAUINCgtfdmVyc2lvbl9pZCKqAQoWTGF1bmNoQXJ0aWZhY3RSZXNwb25zZRISCgppZnJhbWVfdXJsGAEgASgJEhEKCWxhdW5jaF9pZBgCIAEoCRIuCgpleHBpcmVzX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCghiaW5kaW5ncxgEIAMoCzIVLmFydGlmYWN0cy52MS5CaW5kaW5nEhAKCGJ1aWxkX2lkGAUgASgJIicKEkNsb3NlTGF1bmNoUmVxdWVzdBIRCglsYXVuY2hfaWQYASABKAkiFQoTQ2xvc2VMYXVuY2hSZXNwb25zZSrrAwoPQnJpZGdlT3BlcmF0aW9uEiAKHEJSSURHRV9PUEVSQVRJT05fVU5TUEVDSUZJRUQQABIdChlCUklER0VfT1BFUkFUSU9OX0RJU0NPVkVSEAESHwobQlJJREdFX09QRVJBVElPTl9MSVNUX1RPT0xTEAISHgoaQlJJREdFX09QRVJBVElPTl9DQUxMX1RPT0wQAxIjCh9CUklER0VfT1BFUkFUSU9OX0xJU1RfUkVTT1VSQ0VTEAQSLAooQlJJREdFX09QRVJBVElPTl9MSVNUX1JFU09VUkNFX1RFTVBMQVRFUxAFEiIKHkJSSURHRV9PUEVSQVRJT05fUkVBRF9SRVNPVVJDRRAGEhsKF0JSSURHRV9PUEVSQVRJT05fTElTVEVOEAcSIAocQlJJREdFX09QRVJBVElPTl9MSVNUX0VWRU5UUxAIEiIKHkJSSURHRV9PUEVSQVRJT05fU1RSRUFNX0VWRU5UUxAJEiEKHUJSSURHRV9PUEVSQVRJT05fTElTVF9QUk9NUFRTEAoSHwobQlJJREdFX09QRVJBVElPTl9HRVRfUFJPTVBUEAsSHQoZQlJJREdFX09QRVJBVElPTl9DT01QTEVURRAMEhkKFUJSSURHRV9PUEVSQVRJT05fUElORxANMu0ICg9BcnRpZmFjdFNlcnZpY2USUgoLUGFpckJyb3dzZXISIC5hcnRpZmFjdHMudjEuUGFpckJyb3dzZXJSZXF1ZXN0GiEuYXJ0aWZhY3RzLnYxLlBhaXJCcm93c2VyUmVzcG9uc2USWwoOUmV2b2tlQnJvd3NlcnMSIy5hcnRpZmFjdHMudjEuUmV2b2tlQnJvd3NlcnNSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLlJldm9rZUJyb3dzZXJzUmVzcG9uc2USTwoKTGlzdFNoZWxscxIfLmFydGlmYWN0cy52MS5MaXN0U2hlbGxzUmVxdWVzdBogLmFydGlmYWN0cy52MS5MaXN0U2hlbGxzUmVzcG9uc2USWAoNTGlzdEFydGlmYWN0cxIiLmFydGlmYWN0cy52MS5MaXN0QXJ0aWZhY3RzUmVxdWVzdBojLmFydGlmYWN0cy52MS5MaXN0QXJ0aWZhY3RzUmVzcG9uc2USUgoLR2V0QXJ0aWZhY3QSIC5hcnRpZmFjdHMudjEuR2V0QXJ0aWZhY3RSZXF1ZXN0GiEuYXJ0aWZhY3RzLnYxLkdldEFydGlmYWN0UmVzcG9uc2USbQoUTGlzdEFydGlmYWN0VmVyc2lvbnMSKS5hcnRpZmFjdHMudjEuTGlzdEFydGlmYWN0VmVyc2lvbnNSZXF1ZXN0GiouYXJ0aWZhY3RzLnYxLkxpc3RBcnRpZmFjdFZlcnNpb25zUmVzcG9uc2UScwoWUHJvbW90ZUFydGlmYWN0VmVyc2lvbhIrLmFydGlmYWN0cy52MS5Qcm9tb3RlQXJ0aWZhY3RWZXJzaW9uUmVxdWVzdBosLmFydGlmYWN0cy52MS5Qcm9tb3RlQXJ0aWZhY3RWZXJzaW9uUmVzcG9uc2USWwoOQ3JlYXRlQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuQ3JlYXRlQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLkNyZWF0ZUFydGlmYWN0UmVzcG9uc2USWwoOVXBkYXRlQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuVXBkYXRlQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLlVwZGF0ZUFydGlmYWN0UmVzcG9uc2USWwoORGVsZXRlQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuRGVsZXRlQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLkRlbGV0ZUFydGlmYWN0UmVzcG9uc2USWwoOTGF1bmNoQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuTGF1bmNoQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLkxhdW5jaEFydGlmYWN0UmVzcG9uc2USUgoLQ2xvc2VMYXVuY2gSIC5hcnRpZmFjdHMudjEuQ2xvc2VMYXVuY2hSZXF1ZXN0GiEuYXJ0aWZhY3RzLnYxLkNsb3NlTGF1bmNoUmVzcG9uc2ViBnByb3RvMw", [file_artifacts_v1_build, file_google_protobuf_timestamp]);
-
-/**
- * @generated from message artifacts.v1.PairBrowserRequest
- */
-export type PairBrowserRequest = Message<"artifacts.v1.PairBrowserRequest"> & {
-  /**
-   * @generated from field: string id = 1;
-   */
-  id: string;
-};
-
-/**
- * Describes the message artifacts.v1.PairBrowserRequest.
- * Use `create(PairBrowserRequestSchema)` to create a new message.
- */
-export const PairBrowserRequestSchema: GenMessage<PairBrowserRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 0);
-
-/**
- * @generated from message artifacts.v1.PairBrowserResponse
- */
-export type PairBrowserResponse = Message<"artifacts.v1.PairBrowserResponse"> & {
-  /**
-   * @generated from field: string origin = 1;
-   */
-  origin: string;
-
-  /**
-   * @generated from field: string code = 2;
-   */
-  code: string;
-};
-
-/**
- * Describes the message artifacts.v1.PairBrowserResponse.
- * Use `create(PairBrowserResponseSchema)` to create a new message.
- */
-export const PairBrowserResponseSchema: GenMessage<PairBrowserResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 1);
+  fileDesc("ChthcnRpZmFjdHMvdjEvYXJ0aWZhY3QucHJvdG8SDGFydGlmYWN0cy52MSIjChVSZXZva2VCcm93c2Vyc1JlcXVlc3QSCgoCaWQYASABKAkiGAoWUmV2b2tlQnJvd3NlcnNSZXNwb25zZSKKAQoFU2hlbGwSCgoCaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEhYKDmJyaWRnZV92ZXJzaW9uGAMgASgJEhgKEGVudHJ5X2V4dGVuc2lvbnMYBCADKAkSFQoNZGVmYXVsdF9lbnRyeRgFIAEoCRIWCg5zdGFydGVyX3NvdXJjZRgGIAEoCSITChFMaXN0U2hlbGxzUmVxdWVzdCI5ChJMaXN0U2hlbGxzUmVzcG9uc2USIwoGc2hlbGxzGAEgAygLMhMuYXJ0aWZhY3RzLnYxLlNoZWxsIs4BCghBcnRpZmFjdBIKCgJpZBgBIAEoCRINCgV0aXRsZRgCIAEoCRIQCghzaGVsbF9pZBgDIAEoCRIQCghyZXZpc2lvbhgEIAEoCRIuCgp1cGRhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIZChFsYXRlc3RfdmVyc2lvbl9pZBgGIAEoCRIgChNwcm9tb3RlZF92ZXJzaW9uX2lkGAcgASgJSACIAQFCFgoUX3Byb21vdGVkX3ZlcnNpb25faWQiXQoPQXJ0aWZhY3RWZXJzaW9uEgoKAmlkGAEgASgJEg4KBm51bWJlchgCIAEoBBIuCgpjcmVhdGVkX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJIChtMaXN0QXJ0aWZhY3RWZXJzaW9uc1JlcXVlc3QSCgoCaWQYASABKAkSDgoGY3Vyc29yGAIgASgJEg0KBWxpbWl0GAMgASgNImQKHExpc3RBcnRpZmFjdFZlcnNpb25zUmVzcG9uc2USLwoIdmVyc2lvbnMYASADKAsyHS5hcnRpZmFjdHMudjEuQXJ0aWZhY3RWZXJzaW9uEhMKC25leHRfY3Vyc29yGAIgASgJIloKHVByb21vdGVBcnRpZmFjdFZlcnNpb25SZXF1ZXN0EgoKAmlkGAEgASgJEhIKCnZlcnNpb25faWQYAiABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAyABKAkibgoeUHJvbW90ZUFydGlmYWN0VmVyc2lvblJlc3BvbnNlEigKCGFydGlmYWN0GAEgASgLMhYuYXJ0aWZhY3RzLnYxLkFydGlmYWN0EiIKBWJ1aWxkGAIgASgLMhMuYXJ0aWZhY3RzLnYxLkJ1aWxkItABCgxBcnRpZmFjdFNwZWMSDQoFdGl0bGUYASABKAkSEAoIc2hlbGxfaWQYAiABKAkSEgoKZW50cnlfcGF0aBgDIAEoCRI0CgVmaWxlcxgEIAMoCzIlLmFydGlmYWN0cy52MS5BcnRpZmFjdFNwZWMuRmlsZXNFbnRyeRInCghiaW5kaW5ncxgFIAMoCzIVLmFydGlmYWN0cy52MS5CaW5kaW5nGiwKCkZpbGVzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgMOgI4ASKMAQoHQmluZGluZxINCgVhbGlhcxgBIAEoCRIVCg1jb25uZWN0aW9uX2lkGAIgASgJEjEKCm9wZXJhdGlvbnMYAyADKA4yHS5hcnRpZmFjdHMudjEuQnJpZGdlT3BlcmF0aW9uEg0KBXRvb2xzGAQgAygJEhkKEXJlc291cmNlX3ByZWZpeGVzGAUgAygJIjUKFExpc3RBcnRpZmFjdHNSZXF1ZXN0Eg4KBmN1cnNvchgBIAEoCRINCgVsaW1pdBgCIAEoDSJXChVMaXN0QXJ0aWZhY3RzUmVzcG9uc2USKQoJYXJ0aWZhY3RzGAEgAygLMhYuYXJ0aWZhY3RzLnYxLkFydGlmYWN0EhMKC25leHRfY3Vyc29yGAIgASgJIkgKEkdldEFydGlmYWN0UmVxdWVzdBIKCgJpZBgBIAEoCRIXCgp2ZXJzaW9uX2lkGAIgASgJSACIAQFCDQoLX3ZlcnNpb25faWQimQEKE0dldEFydGlmYWN0UmVzcG9uc2USKAoIYXJ0aWZhY3QYASABKAsyFi5hcnRpZmFjdHMudjEuQXJ0aWZhY3QSKAoEc3BlYxgCIAEoCzIaLmFydGlmYWN0cy52MS5BcnRpZmFjdFNwZWMSLgoHdmVyc2lvbhgDIAEoCzIdLmFydGlmYWN0cy52MS5BcnRpZmFjdFZlcnNpb24iQQoVQ3JlYXRlQXJ0aWZhY3RSZXF1ZXN0EigKBHNwZWMYASABKAsyGi5hcnRpZmFjdHMudjEuQXJ0aWZhY3RTcGVjIkIKFkNyZWF0ZUFydGlmYWN0UmVzcG9uc2USKAoIYXJ0aWZhY3QYASABKAsyFi5hcnRpZmFjdHMudjEuQXJ0aWZhY3QiaAoVVXBkYXRlQXJ0aWZhY3RSZXF1ZXN0EgoKAmlkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgJEigKBHNwZWMYAyABKAsyGi5hcnRpZmFjdHMudjEuQXJ0aWZhY3RTcGVjIkIKFlVwZGF0ZUFydGlmYWN0UmVzcG9uc2USKAoIYXJ0aWZhY3QYASABKAsyFi5hcnRpZmFjdHMudjEuQXJ0aWZhY3QiPgoVRGVsZXRlQXJ0aWZhY3RSZXF1ZXN0EgoKAmlkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgJIhgKFkRlbGV0ZUFydGlmYWN0UmVzcG9uc2UiSwoVTGF1bmNoQXJ0aWZhY3RSZXF1ZXN0EgoKAmlkGAEgASgJEhcKCnZlcnNpb25faWQYAiABKAlIAIgBAUINCgtfdmVyc2lvbl9pZCKqAQoWTGF1bmNoQXJ0aWZhY3RSZXNwb25zZRISCgppZnJhbWVfdXJsGAEgASgJEhEKCWxhdW5jaF9pZBgCIAEoCRIuCgpleHBpcmVzX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBInCghiaW5kaW5ncxgEIAMoCzIVLmFydGlmYWN0cy52MS5CaW5kaW5nEhAKCGJ1aWxkX2lkGAUgASgJIicKEkNsb3NlTGF1bmNoUmVxdWVzdBIRCglsYXVuY2hfaWQYASABKAkiFQoTQ2xvc2VMYXVuY2hSZXNwb25zZSrrAwoPQnJpZGdlT3BlcmF0aW9uEiAKHEJSSURHRV9PUEVSQVRJT05fVU5TUEVDSUZJRUQQABIdChlCUklER0VfT1BFUkFUSU9OX0RJU0NPVkVSEAESHwobQlJJREdFX09QRVJBVElPTl9MSVNUX1RPT0xTEAISHgoaQlJJREdFX09QRVJBVElPTl9DQUxMX1RPT0wQAxIjCh9CUklER0VfT1BFUkFUSU9OX0xJU1RfUkVTT1VSQ0VTEAQSLAooQlJJREdFX09QRVJBVElPTl9MSVNUX1JFU09VUkNFX1RFTVBMQVRFUxAFEiIKHkJSSURHRV9PUEVSQVRJT05fUkVBRF9SRVNPVVJDRRAGEhsKF0JSSURHRV9PUEVSQVRJT05fTElTVEVOEAcSIAocQlJJREdFX09QRVJBVElPTl9MSVNUX0VWRU5UUxAIEiIKHkJSSURHRV9PUEVSQVRJT05fU1RSRUFNX0VWRU5UUxAJEiEKHUJSSURHRV9PUEVSQVRJT05fTElTVF9QUk9NUFRTEAoSHwobQlJJREdFX09QRVJBVElPTl9HRVRfUFJPTVBUEAsSHQoZQlJJREdFX09QRVJBVElPTl9DT01QTEVURRAMEhkKFUJSSURHRV9PUEVSQVRJT05fUElORxANMpkICg9BcnRpZmFjdFNlcnZpY2USWwoOUmV2b2tlQnJvd3NlcnMSIy5hcnRpZmFjdHMudjEuUmV2b2tlQnJvd3NlcnNSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLlJldm9rZUJyb3dzZXJzUmVzcG9uc2USTwoKTGlzdFNoZWxscxIfLmFydGlmYWN0cy52MS5MaXN0U2hlbGxzUmVxdWVzdBogLmFydGlmYWN0cy52MS5MaXN0U2hlbGxzUmVzcG9uc2USWAoNTGlzdEFydGlmYWN0cxIiLmFydGlmYWN0cy52MS5MaXN0QXJ0aWZhY3RzUmVxdWVzdBojLmFydGlmYWN0cy52MS5MaXN0QXJ0aWZhY3RzUmVzcG9uc2USUgoLR2V0QXJ0aWZhY3QSIC5hcnRpZmFjdHMudjEuR2V0QXJ0aWZhY3RSZXF1ZXN0GiEuYXJ0aWZhY3RzLnYxLkdldEFydGlmYWN0UmVzcG9uc2USbQoUTGlzdEFydGlmYWN0VmVyc2lvbnMSKS5hcnRpZmFjdHMudjEuTGlzdEFydGlmYWN0VmVyc2lvbnNSZXF1ZXN0GiouYXJ0aWZhY3RzLnYxLkxpc3RBcnRpZmFjdFZlcnNpb25zUmVzcG9uc2UScwoWUHJvbW90ZUFydGlmYWN0VmVyc2lvbhIrLmFydGlmYWN0cy52MS5Qcm9tb3RlQXJ0aWZhY3RWZXJzaW9uUmVxdWVzdBosLmFydGlmYWN0cy52MS5Qcm9tb3RlQXJ0aWZhY3RWZXJzaW9uUmVzcG9uc2USWwoOQ3JlYXRlQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuQ3JlYXRlQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLkNyZWF0ZUFydGlmYWN0UmVzcG9uc2USWwoOVXBkYXRlQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuVXBkYXRlQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLlVwZGF0ZUFydGlmYWN0UmVzcG9uc2USWwoORGVsZXRlQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuRGVsZXRlQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLkRlbGV0ZUFydGlmYWN0UmVzcG9uc2USWwoOTGF1bmNoQXJ0aWZhY3QSIy5hcnRpZmFjdHMudjEuTGF1bmNoQXJ0aWZhY3RSZXF1ZXN0GiQuYXJ0aWZhY3RzLnYxLkxhdW5jaEFydGlmYWN0UmVzcG9uc2USUgoLQ2xvc2VMYXVuY2gSIC5hcnRpZmFjdHMudjEuQ2xvc2VMYXVuY2hSZXF1ZXN0GiEuYXJ0aWZhY3RzLnYxLkNsb3NlTGF1bmNoUmVzcG9uc2ViBnByb3RvMw", [file_artifacts_v1_build, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message artifacts.v1.RevokeBrowsersRequest
@@ -70,7 +31,7 @@ export type RevokeBrowsersRequest = Message<"artifacts.v1.RevokeBrowsersRequest"
  * Use `create(RevokeBrowsersRequestSchema)` to create a new message.
  */
 export const RevokeBrowsersRequestSchema: GenMessage<RevokeBrowsersRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 2);
+  messageDesc(file_artifacts_v1_artifact, 0);
 
 /**
  * @generated from message artifacts.v1.RevokeBrowsersResponse
@@ -83,7 +44,7 @@ export type RevokeBrowsersResponse = Message<"artifacts.v1.RevokeBrowsersRespons
  * Use `create(RevokeBrowsersResponseSchema)` to create a new message.
  */
 export const RevokeBrowsersResponseSchema: GenMessage<RevokeBrowsersResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 3);
+  messageDesc(file_artifacts_v1_artifact, 1);
 
 /**
  * Immutable SPA release shipped by this repository.
@@ -127,7 +88,7 @@ export type Shell = Message<"artifacts.v1.Shell"> & {
  * Use `create(ShellSchema)` to create a new message.
  */
 export const ShellSchema: GenMessage<Shell> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 4);
+  messageDesc(file_artifacts_v1_artifact, 2);
 
 /**
  * @generated from message artifacts.v1.ListShellsRequest
@@ -140,7 +101,7 @@ export type ListShellsRequest = Message<"artifacts.v1.ListShellsRequest"> & {
  * Use `create(ListShellsRequestSchema)` to create a new message.
  */
 export const ListShellsRequestSchema: GenMessage<ListShellsRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 5);
+  messageDesc(file_artifacts_v1_artifact, 3);
 
 /**
  * @generated from message artifacts.v1.ListShellsResponse
@@ -157,7 +118,7 @@ export type ListShellsResponse = Message<"artifacts.v1.ListShellsResponse"> & {
  * Use `create(ListShellsResponseSchema)` to create a new message.
  */
 export const ListShellsResponseSchema: GenMessage<ListShellsResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 6);
+  messageDesc(file_artifacts_v1_artifact, 4);
 
 /**
  * @generated from message artifacts.v1.Artifact
@@ -206,7 +167,7 @@ export type Artifact = Message<"artifacts.v1.Artifact"> & {
  * Use `create(ArtifactSchema)` to create a new message.
  */
 export const ArtifactSchema: GenMessage<Artifact> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 7);
+  messageDesc(file_artifacts_v1_artifact, 5);
 
 /**
  * @generated from message artifacts.v1.ArtifactVersion
@@ -233,7 +194,7 @@ export type ArtifactVersion = Message<"artifacts.v1.ArtifactVersion"> & {
  * Use `create(ArtifactVersionSchema)` to create a new message.
  */
 export const ArtifactVersionSchema: GenMessage<ArtifactVersion> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 8);
+  messageDesc(file_artifacts_v1_artifact, 6);
 
 /**
  * @generated from message artifacts.v1.ListArtifactVersionsRequest
@@ -260,7 +221,7 @@ export type ListArtifactVersionsRequest = Message<"artifacts.v1.ListArtifactVers
  * Use `create(ListArtifactVersionsRequestSchema)` to create a new message.
  */
 export const ListArtifactVersionsRequestSchema: GenMessage<ListArtifactVersionsRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 9);
+  messageDesc(file_artifacts_v1_artifact, 7);
 
 /**
  * @generated from message artifacts.v1.ListArtifactVersionsResponse
@@ -282,7 +243,7 @@ export type ListArtifactVersionsResponse = Message<"artifacts.v1.ListArtifactVer
  * Use `create(ListArtifactVersionsResponseSchema)` to create a new message.
  */
 export const ListArtifactVersionsResponseSchema: GenMessage<ListArtifactVersionsResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 10);
+  messageDesc(file_artifacts_v1_artifact, 8);
 
 /**
  * Select an existing snapshot for default launches without creating a version.
@@ -311,7 +272,7 @@ export type PromoteArtifactVersionRequest = Message<"artifacts.v1.PromoteArtifac
  * Use `create(PromoteArtifactVersionRequestSchema)` to create a new message.
  */
 export const PromoteArtifactVersionRequestSchema: GenMessage<PromoteArtifactVersionRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 11);
+  messageDesc(file_artifacts_v1_artifact, 9);
 
 /**
  * @generated from message artifacts.v1.PromoteArtifactVersionResponse
@@ -333,7 +294,7 @@ export type PromoteArtifactVersionResponse = Message<"artifacts.v1.PromoteArtifa
  * Use `create(PromoteArtifactVersionResponseSchema)` to create a new message.
  */
 export const PromoteArtifactVersionResponseSchema: GenMessage<PromoteArtifactVersionResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 12);
+  messageDesc(file_artifacts_v1_artifact, 10);
 
 /**
  * @generated from message artifacts.v1.ArtifactSpec
@@ -372,7 +333,7 @@ export type ArtifactSpec = Message<"artifacts.v1.ArtifactSpec"> & {
  * Use `create(ArtifactSpecSchema)` to create a new message.
  */
 export const ArtifactSpecSchema: GenMessage<ArtifactSpec> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 13);
+  messageDesc(file_artifacts_v1_artifact, 11);
 
 /**
  * The artifact sees alias only. An empty operation list grants nothing.
@@ -411,7 +372,7 @@ export type Binding = Message<"artifacts.v1.Binding"> & {
  * Use `create(BindingSchema)` to create a new message.
  */
 export const BindingSchema: GenMessage<Binding> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 14);
+  messageDesc(file_artifacts_v1_artifact, 12);
 
 /**
  * @generated from message artifacts.v1.ListArtifactsRequest
@@ -433,7 +394,7 @@ export type ListArtifactsRequest = Message<"artifacts.v1.ListArtifactsRequest"> 
  * Use `create(ListArtifactsRequestSchema)` to create a new message.
  */
 export const ListArtifactsRequestSchema: GenMessage<ListArtifactsRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 15);
+  messageDesc(file_artifacts_v1_artifact, 13);
 
 /**
  * @generated from message artifacts.v1.ListArtifactsResponse
@@ -455,7 +416,7 @@ export type ListArtifactsResponse = Message<"artifacts.v1.ListArtifactsResponse"
  * Use `create(ListArtifactsResponseSchema)` to create a new message.
  */
 export const ListArtifactsResponseSchema: GenMessage<ListArtifactsResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 16);
+  messageDesc(file_artifacts_v1_artifact, 14);
 
 /**
  * @generated from message artifacts.v1.GetArtifactRequest
@@ -479,7 +440,7 @@ export type GetArtifactRequest = Message<"artifacts.v1.GetArtifactRequest"> & {
  * Use `create(GetArtifactRequestSchema)` to create a new message.
  */
 export const GetArtifactRequestSchema: GenMessage<GetArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 17);
+  messageDesc(file_artifacts_v1_artifact, 15);
 
 /**
  * @generated from message artifacts.v1.GetArtifactResponse
@@ -506,7 +467,7 @@ export type GetArtifactResponse = Message<"artifacts.v1.GetArtifactResponse"> & 
  * Use `create(GetArtifactResponseSchema)` to create a new message.
  */
 export const GetArtifactResponseSchema: GenMessage<GetArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 18);
+  messageDesc(file_artifacts_v1_artifact, 16);
 
 /**
  * @generated from message artifacts.v1.CreateArtifactRequest
@@ -523,7 +484,7 @@ export type CreateArtifactRequest = Message<"artifacts.v1.CreateArtifactRequest"
  * Use `create(CreateArtifactRequestSchema)` to create a new message.
  */
 export const CreateArtifactRequestSchema: GenMessage<CreateArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 19);
+  messageDesc(file_artifacts_v1_artifact, 17);
 
 /**
  * @generated from message artifacts.v1.CreateArtifactResponse
@@ -540,7 +501,7 @@ export type CreateArtifactResponse = Message<"artifacts.v1.CreateArtifactRespons
  * Use `create(CreateArtifactResponseSchema)` to create a new message.
  */
 export const CreateArtifactResponseSchema: GenMessage<CreateArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 20);
+  messageDesc(file_artifacts_v1_artifact, 18);
 
 /**
  * Append an immutable snapshot without changing the promoted version.
@@ -569,7 +530,7 @@ export type UpdateArtifactRequest = Message<"artifacts.v1.UpdateArtifactRequest"
  * Use `create(UpdateArtifactRequestSchema)` to create a new message.
  */
 export const UpdateArtifactRequestSchema: GenMessage<UpdateArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 21);
+  messageDesc(file_artifacts_v1_artifact, 19);
 
 /**
  * @generated from message artifacts.v1.UpdateArtifactResponse
@@ -586,7 +547,7 @@ export type UpdateArtifactResponse = Message<"artifacts.v1.UpdateArtifactRespons
  * Use `create(UpdateArtifactResponseSchema)` to create a new message.
  */
 export const UpdateArtifactResponseSchema: GenMessage<UpdateArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 22);
+  messageDesc(file_artifacts_v1_artifact, 20);
 
 /**
  * @generated from message artifacts.v1.DeleteArtifactRequest
@@ -608,7 +569,7 @@ export type DeleteArtifactRequest = Message<"artifacts.v1.DeleteArtifactRequest"
  * Use `create(DeleteArtifactRequestSchema)` to create a new message.
  */
 export const DeleteArtifactRequestSchema: GenMessage<DeleteArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 23);
+  messageDesc(file_artifacts_v1_artifact, 21);
 
 /**
  * @generated from message artifacts.v1.DeleteArtifactResponse
@@ -621,7 +582,7 @@ export type DeleteArtifactResponse = Message<"artifacts.v1.DeleteArtifactRespons
  * Use `create(DeleteArtifactResponseSchema)` to create a new message.
  */
 export const DeleteArtifactResponseSchema: GenMessage<DeleteArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 24);
+  messageDesc(file_artifacts_v1_artifact, 22);
 
 /**
  * @generated from message artifacts.v1.LaunchArtifactRequest
@@ -645,7 +606,7 @@ export type LaunchArtifactRequest = Message<"artifacts.v1.LaunchArtifactRequest"
  * Use `create(LaunchArtifactRequestSchema)` to create a new message.
  */
 export const LaunchArtifactRequestSchema: GenMessage<LaunchArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 25);
+  messageDesc(file_artifacts_v1_artifact, 23);
 
 /**
  * @generated from message artifacts.v1.LaunchArtifactResponse
@@ -684,7 +645,7 @@ export type LaunchArtifactResponse = Message<"artifacts.v1.LaunchArtifactRespons
  * Use `create(LaunchArtifactResponseSchema)` to create a new message.
  */
 export const LaunchArtifactResponseSchema: GenMessage<LaunchArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 26);
+  messageDesc(file_artifacts_v1_artifact, 24);
 
 /**
  * @generated from message artifacts.v1.CloseLaunchRequest
@@ -701,7 +662,7 @@ export type CloseLaunchRequest = Message<"artifacts.v1.CloseLaunchRequest"> & {
  * Use `create(CloseLaunchRequestSchema)` to create a new message.
  */
 export const CloseLaunchRequestSchema: GenMessage<CloseLaunchRequest> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 27);
+  messageDesc(file_artifacts_v1_artifact, 25);
 
 /**
  * @generated from message artifacts.v1.CloseLaunchResponse
@@ -714,7 +675,7 @@ export type CloseLaunchResponse = Message<"artifacts.v1.CloseLaunchResponse"> & 
  * Use `create(CloseLaunchResponseSchema)` to create a new message.
  */
 export const CloseLaunchResponseSchema: GenMessage<CloseLaunchResponse> = /*@__PURE__*/
-  messageDesc(file_artifacts_v1_artifact, 28);
+  messageDesc(file_artifacts_v1_artifact, 26);
 
 /**
  * @generated from enum artifacts.v1.BridgeOperation
@@ -801,14 +762,6 @@ export const BridgeOperationSchema: GenEnum<BridgeOperation> = /*@__PURE__*/
  * @generated from service artifacts.v1.ArtifactService
  */
 export const ArtifactService: GenService<{
-  /**
-   * @generated from rpc artifacts.v1.ArtifactService.PairBrowser
-   */
-  pairBrowser: {
-    methodKind: "unary";
-    input: typeof PairBrowserRequestSchema;
-    output: typeof PairBrowserResponseSchema;
-  },
   /**
    * @generated from rpc artifacts.v1.ArtifactService.RevokeBrowsers
    */

@@ -50,14 +50,6 @@ pub fn validate_entry(id: &str, entry: &str) -> Result<(), Status> {
 
 #[tonic::async_trait]
 impl ArtifactService for Catalog {
-    async fn pair_browser(
-        &self,
-        req: Request<crate::rpc::PairBrowserRequest>,
-    ) -> Result<Response<crate::rpc::PairBrowserResponse>, Status> {
-        crate::pwa::issue(&self.0, &req.into_inner().id)
-            .await
-            .map(Response::new)
-    }
     async fn revoke_browsers(
         &self,
         req: Request<crate::rpc::RevokeBrowsersRequest>,

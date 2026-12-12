@@ -6,7 +6,6 @@ import "artifacts/v1/build.proto";
 import "google/protobuf/timestamp.proto";
 
 service ArtifactService {
-  rpc PairBrowser(PairBrowserRequest) returns (PairBrowserResponse);
   rpc RevokeBrowsers(RevokeBrowsersRequest) returns (RevokeBrowsersResponse);
   rpc ListShells(ListShellsRequest) returns (ListShellsResponse);
   rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
@@ -18,13 +17,6 @@ service ArtifactService {
   rpc DeleteArtifact(DeleteArtifactRequest) returns (DeleteArtifactResponse);
   rpc LaunchArtifact(LaunchArtifactRequest) returns (LaunchArtifactResponse);
   rpc CloseLaunch(CloseLaunchRequest) returns (CloseLaunchResponse);
-}
-message PairBrowserRequest {
-  string id = 1;
-}
-message PairBrowserResponse {
-  string origin = 1;
-  string code = 2;
 }
 message RevokeBrowsersRequest {
   string id = 1;

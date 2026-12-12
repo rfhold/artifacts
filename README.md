@@ -277,10 +277,14 @@ schemas with `tools/list`. Resources include `artifacts://shells`,
 Object bytes use base64. PostgreSQL notifications drive resource updates.
 
 `/launch/{artifactId}` opens the active build. Add `?version=N` to select a
-successful build of a saved version. The runtime URL alone serves the bundle
-without a bridge host. A launch pins its build, origin and versioned bindings
+successful build of a saved version. The promoted URL opens directly with
+the active version's MCP bindings. Anyone who can reach it can use those
+bindings as the default user, including management tools granted to Inspector.
+Only the raw `/builds/{id}/` preview needs a Configuration launch for MCP.
+A Configuration launch pins its build, origin and versioned bindings
 for up to eight hours. Changing the origin revokes existing launches.
-The host checks the frame window and origin, then transfers a dedicated port.
+The host checks the sandboxed frame window and opaque origin, then transfers a dedicated port.
+Historical builds also use an opaque sandbox so they cannot use the promoted host's browser session.
 The frame sees aliases; only the host sends launch handles to `BridgeService`.
 The server checks allowed operations, optional tool names and resource URI
 prefixes. Empty operation lists grant nothing. Imports run with the importing
@@ -311,27 +315,26 @@ and tool calls, and cancels pending requests on close. Tool failures can return
 
 ## Install Todo and enable notifications
 
-1. Open Todo in configuration. For a fresh local installation, run `pnpm --dir web examples`.
+1. For a fresh local installation, run `pnpm --dir web examples`.
    To upgrade the original unmodified v1 example, run `pnpm --dir web examples --upgrade-todo`.
-2. Choose **Pair this browser**. This opens the promoted app at
-   `http://install.example-todo.localhost:8081/`. Install it using the browser's
+2. Open `http://example-todo.localhost:8081/`. Install it using the browser's
    install command. On iOS/iPadOS 16.4+, add it to the Home Screen first.
 3. Select **Notify me about new tasks** and grant notification permission.
    Close the app and create a task from another launch or the store editor.
    The notification links to the new task. Turn the preference off in Todo,
-   disconnect that device, or revoke all browsers in artifact settings.
+   disconnect that device, or reset browser sessions in artifact settings.
 
 For other artifacts, enable installation in **Settings**, choose a name,
 theme, display mode and optional icon file (`assets/icon.svg`, PNG or WebP),
-grant the server's **Stream events** operation, save and promote. The install
-origin is `install.` followed by the assigned runtime host, with the same
-scheme and port. Route both hosts to the runtime listener, preserve `Host`
-and use HTTPS outside localhost. Keep configuration private: the default
-owner has no login and configuration can issue pairing codes.
+save and promote. Grant **Stream events** for notification rules.
+Use HTTPS outside localhost. Existing `install.` aliases (`install-` in
+production) still work for installable apps and keep their own device settings.
 
-Pairing exchanges a one-use, two-minute code for a host-only HttpOnly cookie
-valid for one year. Pairing again replaces this browser's installation and rules.
-The install origin serves a platform page and service worker. The page runs
+The platform starts a browser session automatically on the promoted URL.
+It reuses a host-only HttpOnly cookie for up to one year. **Reset browser
+sessions** removes sessions and notification rules. A new visit starts a new
+session. Only installable versions expose a manifest and service worker.
+The platform page runs
 the active build in an opaque sandbox and brokers requests under that build's
 bindings. Reload after promotion. The app identity and device preferences
 survive promotions; changing origins revokes access. The ordinary runtime
@@ -355,7 +358,7 @@ const event = {
   arguments: { storeId, collection: 'todos' },
 }
 
-// Call from a button in the paired app.
+// Call from a button in the installable app.
 async function enable() {
   if (await notifications.requestPermission() !== 'granted') return
   await notifications.subscribe({
@@ -385,7 +388,7 @@ new field value, or the old value for deletions. With restricted store access,
 specify a `storeId` covered by the binding's `artifacts://stores/{id}/` prefix.
 
 Use `await notifications.permission()`, `listSubscriptions()`, `unsubscribe(id)`
-or `unsubscribeAll()` on the notifications SDK. Rules belong to one paired
+or `unsubscribeAll()` on the notifications SDK. Rules belong to one browser
 installation. Templates substitute scalar fields, and click URLs stay local.
 For a remote server use its binding alias, event name and provider arguments.
 The server reconnects with the last persisted cursor, refreshes OAuth as needed
@@ -414,7 +417,7 @@ Point both DNS names at that gateway and attach certificates covering:
 - `artifacts.holdenitdown.net`: configuration, gRPC-Web, `/mcp` and OAuth callback.
 - `*.artifacts.holdenitdown.net`: runtime origins and installed apps. Register
   a single-label HTTPS origin such as `https://todo.artifacts.holdenitdown.net`.
-  Production sets `PWA_HOST_PREFIX=install-`, so its paired app lives at
+  Production sets `PWA_HOST_PREFIX=install-`, so its install alias is
   `https://install-todo.artifacts.holdenitdown.net`. The prefix is reserved.
 
 All users who can reach the configuration host have default-owner access.

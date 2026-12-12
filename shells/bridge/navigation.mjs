@@ -8,7 +8,7 @@ const start = launch
 const prefix = (launch ? start.pathname.match(/^\/launch\/[^/]+/) :
   start.pathname.match(/^\/builds\/[^/]+/))?.[0] ?? ''
 const base = start.origin + prefix
-if (window.__artifactsPwa) start.searchParams.delete('__build')
+if (embedded && !launch) start.searchParams.delete('__build')
 const read = url => readRoute(url, prefix)
 let route = read(start)
 const listeners = new Set()

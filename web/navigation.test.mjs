@@ -16,7 +16,7 @@ test('the launch host scopes history changes to an initialized frame and pinned 
   let port
   frame.contentWindow = {
     postMessage(_, origin, ports) {
-      assert.equal(origin, 'https://docs.test')
+      assert.equal(origin, '*')
       port = ports[0]
     },
   }
@@ -29,12 +29,14 @@ test('the launch host scopes history changes to an initialized frame and pinned 
     delete globalThis.location
     delete globalThis.history
   })
-  const ready = origin => window.dispatchEvent(Object.assign(new Event('message'), {
-    source: frame.contentWindow, origin, data: { type: 'bridge.ready' },
+  const ready = (origin, source = frame.contentWindow) => window.dispatchEvent(Object.assign(new Event('message'), {
+    source, origin, data: { type: 'bridge.ready' },
   }))
   ready('https://other.test')
-  assert.equal(port, undefined)
+  ready('null', {})
   ready('https://docs.test')
+  assert.equal(port, undefined)
+  ready('null')
   const go = (route, replace = false) => port.postMessage({ type: 'navigation.go', route, replace })
   go('/before-init')
   port.postMessage({ type: 'bridge.initialized' })

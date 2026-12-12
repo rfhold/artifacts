@@ -18,7 +18,6 @@ type Request = {
 
 export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactResponse, onClose: () => void,
   onDirty?: (dirty: boolean) => void, onRoute?: () => void) {
-  const origin = new URL(launch.iframeUrl).origin
   const servers = launch.bindings.map(binding => binding.alias)
   const scope = ['bridge', launch.launchId]
   const calls = new Map<number, AbortController>()
@@ -121,13 +120,14 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
 
   function handshake(event: MessageEvent) {
     const child = frame.contentWindow
-    if (!child || event.source !== child || event.origin !== origin || event.data?.type !== 'bridge.ready') return
+    if (!child || event.source !== child || event.origin !== 'null' || event.data?.type !== 'bridge.ready') return
     window.removeEventListener('message', handshake)
     const channel = new MessageChannel()
     port = channel.port1
     port.onmessage = receive
     port.onmessageerror = onClose
-    child.postMessage({ type: 'bridge.initialize', servers }, origin, [channel.port2])
+    // Opaque sandbox origins require '*'; only the launch frame receives the port.
+    child.postMessage({ type: 'bridge.initialize', servers }, '*', [channel.port2])
   }
 
   window.addEventListener('message', handshake)

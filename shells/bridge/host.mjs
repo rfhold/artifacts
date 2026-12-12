@@ -4,7 +4,7 @@ const frame = document.querySelector('iframe')
 const url = new URL(location.href)
 url.searchParams.set('__build', window.__artifactBuild)
 const jobs = new Map()
-const device = { ...notifications, disconnect }
+const device = window.__installable ? { ...notifications, disconnect } : {}
 
 async function handle(port, data) {
   const { id, type, method, alias, paramsJson, stream, args } = data

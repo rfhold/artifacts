@@ -78,7 +78,7 @@
   </header>
   {#if launch}
     {#key launch.launchId}
-      <iframe title="Launched artifact" sandbox="allow-scripts allow-same-origin allow-forms"
+      <iframe title="Launched artifact" sandbox="allow-scripts allow-forms"
         referrerpolicy="origin" src={initialUrl(launch.iframeUrl)} use:connect={launch}></iframe>
     {/key}
   {:else if error}

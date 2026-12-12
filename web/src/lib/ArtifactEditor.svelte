@@ -36,19 +36,11 @@
   let originError = $state(false)
   let originId = $state(untrack(() => artifact?.originId ?? ''))
   let origin = $derived(origins.find(row => row.id === artifact?.originId)?.origin)
-  let installOrigin = $derived(origins.find(row => row.id === artifact?.originId)?.installOrigin)
-  async function pair(revoke = false) {
-    if (!artifact || !installOrigin) return
-    if (revoke && !confirm('Disconnect all paired browsers and remove their notification rules?')) return
+  async function resetBrowsers() {
+    if (!artifact || !confirm('Clear all browser sessions and notification rules? Opening the app will start a new session.')) return
     try {
-      if (revoke) {
-        await client.revokeBrowsers({ id: artifact.id })
-        alert('All browsers disconnected.')
-      } else {
-        const { origin, code } = await client.pairBrowser({ id: artifact.id })
-        if (origin !== installOrigin) throw Error('Origin changed. Reload before pairing.')
-        location.assign(`${origin}/_pwa/pair#${code}`)
-      }
+      await client.revokeBrowsers({ id: artifact.id })
+      alert('Browser sessions and notification rules cleared.')
     } catch (e) { error = String(e) }
   }
   let versionChanged = $state(false)
@@ -195,9 +187,8 @@
     </label>
     <span>{artifact.promoted ? `Promoted v${artifact.promoted}` : 'Not promoted'}</span>
     <Button label="Settings" variant="secondary" onclick={() => select(number, version?.entry, true)} />
-    {#if installOrigin && artifact.promoted && artifact.versions[artifact.promoted - 1]?.pwa?.enabled}
-      <Button label="Pair this browser" disabled={busy || dirty} onclick={() => pair()} />
-      <a href={installOrigin}>Open PWA</a>
+    {#if origin && artifact.promoted && artifact.versions[artifact.promoted - 1]?.pwa?.enabled}
+      <a href={origin}>Open PWA</a>
     {/if}
     {#if origin}
       <Button label="Launch" disabled={busy || dirty} onclick={() => navigate(`/launch/${artifact!.id}?version=${number}`)} />
@@ -273,11 +264,12 @@
             <option>standalone</option><option>fullscreen</option><option>minimal-ui</option><option>browser</option>
           </select>
         </label>
-        {#if artifact && installOrigin}
-          <small>Paired browsers can use the promoted app’s bindings at {installOrigin} for one year.</small>
-          <Button label="Revoke all browsers" variant="secondary" onclick={() => pair(true)} />
-        {/if}
+        <small>Install the promoted app directly from its URL on HTTPS or localhost.</small>
       </fieldset>
+      {#if artifact && origin}
+        <small>Anyone who opens {origin} can use the promoted version’s bindings. Resetting clears browser sessions and notification rules.</small>
+        <Button label="Reset browser sessions" variant="secondary" onclick={resetBrowsers} />
+      {/if}
       <details>
         <summary>Artifact configuration</summary>
         <small>Public JSON for this version. Import it from <code>shell:config</code>. Keep secrets out of this file.</small>

@@ -75,8 +75,7 @@ async function post(route, body = {}, signal) {
   })
   if (!response.ok) {
     const { error } = await response.json().catch(() => ({}))
-    const hint = [401, 403].includes(response.status) ? ' Pair this browser from Configuration and reload.' : ''
-    throw new Error((error || `Request failed (${response.status})`) + hint)
+    throw new Error(error || `Request failed (${response.status})`)
   }
   return response
 }
@@ -119,11 +118,11 @@ function ready() {
   if (broker()) {
     return connecting ??= json('session').then(({ servers }) => {
       aliases = servers
-      if (navigator.serviceWorker) registerWorker().catch(() => {})
+      if (window.__installable !== false && navigator.serviceWorker) registerWorker().catch(() => {})
     })
   }
   if (window.parent === window || !document.referrer) {
-    return Promise.reject(new Error('Open this artifact from Configuration to use MCP'))
+    return Promise.reject(new Error('Open the promoted URL or launch this version from Configuration to use MCP'))
   }
   return connecting ??= new Promise((resolve, reject) => {
     const origin = new URL(document.referrer).origin

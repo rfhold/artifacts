@@ -50,7 +50,7 @@ async fn bundle(
     if install && uri.path().starts_with("/builds/") {
         return Err(StatusCode::NOT_FOUND);
     }
-    if headers.contains_key("service-worker") && (!install || uri.path() != "/_pwa/worker.js") {
+    if headers.contains_key("service-worker") && uri.path() != "/_pwa/worker.js" {
         return Err(StatusCode::FORBIDDEN);
     }
     let (preview, relative) = match uri.path().strip_prefix("/builds/") {
@@ -83,12 +83,16 @@ async fn bundle(
     .await
     .map_err(internal)?
     .ok_or(StatusCode::NOT_FOUND)?;
-    if install {
-        let version = settings
-            .filter(|v| v["pwa"]["enabled"] == true)
-            .ok_or(StatusCode::NOT_FOUND)?;
+    let hosted = preview.is_none();
+    let mut enabled = false;
+    if hosted {
+        let version = settings.ok_or(StatusCode::NOT_FOUND)?;
         let settings = &version["pwa"];
-        if uri.path() == "/_pwa/icon" {
+        enabled = settings["enabled"] == true;
+        if install && !enabled {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if enabled && uri.path() == "/_pwa/icon" {
             let file = version["files"]
                 .as_array()
                 .and_then(|files| files.iter().find(|f| f["path"] == settings["icon"]))
@@ -120,7 +124,7 @@ async fn bundle(
             )
                 .into_response());
         }
-        if let Some(response) = pwa::asset(uri.path(), settings, build) {
+        if let Some(response) = pwa::asset(uri.path(), settings) {
             return Ok(response);
         }
         if !name.starts_with("assets/") {
@@ -131,10 +135,15 @@ async fn bundle(
                     return Err(StatusCode::CONFLICT);
                 }
             } else {
+                let manifest = if enabled {
+                    r#"<link rel="manifest" href="/manifest.webmanifest">"#
+                } else {
+                    ""
+                };
                 let html = format!(
-                    r#"<!doctype html><html><head><title>Artifacts</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="manifest" href="/manifest.webmanifest">
+                    r#"<!doctype html><html><head><title>Artifacts</title><meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
                 <style>body{{background:#162235;color:white;font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}</style>
-                <script>window.__artifactsPwa=true;window.__artifactBuild='{build}'</script><script type="module" src="/_pwa/host.js"></script></head>
+                <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}'</script><script type="module" src="/_pwa/host.js"></script></head>
                 <body><iframe title="Application" sandbox="allow-scripts allow-forms"></iframe></body></html>"#
                 );
                 return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; frame-src 'self'")],axum::response::Html(html)).into_response());
@@ -163,7 +172,7 @@ async fn bundle(
     };
 
     let mime = mime_guess::from_path(file).first_or_octet_stream();
-    let cache = if !install && mime.essence_str() != "text/html" && (preview.is_some() || asset) {
+    let cache = if !hosted && mime.essence_str() != "text/html" {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
@@ -173,8 +182,8 @@ async fn bundle(
         let bytes = object.bytes().await.map_err(internal)?;
         let html = std::str::from_utf8(&bytes).map_err(internal)?;
         let root = preview.map_or_else(|| "/".to_owned(), |id| format!("/builds/{id}/"));
-        let html = if install {
-            html.replacen("<head>",&format!("<head><script>window.__artifactsPwa=true;window.__artifactBuild='{build}'</script><link rel=\"manifest\" href=\"/manifest.webmanifest\">"),1)
+        let html = if hosted {
+            html.replacen("<head>",&format!("<head><script>window.__artifactsPwa={enabled};window.__artifactBuild='{build}'</script>"),1)
         } else {
             html.replace("./assets/", &format!("/builds/{build}/assets/"))
         };
@@ -191,17 +200,18 @@ async fn bundle(
         body,
     )
         .into_response();
-    if install {
-        response.headers_mut().insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            axum::http::HeaderValue::from_static("*"),
-        );
-        response.headers_mut().insert(
-            header::CONTENT_SECURITY_POLICY,
-            axum::http::HeaderValue::from_static(
-                "sandbox allow-scripts allow-forms; frame-ancestors 'self'; worker-src 'none'",
-            ),
-        );
-    }
+    // A historical build must never inherit the promoted host's browser session.
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        axum::http::HeaderValue::from_static("*"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(if hosted {
+            "sandbox allow-scripts allow-forms; frame-ancestors 'self'; worker-src 'none'"
+        } else {
+            "sandbox allow-scripts allow-forms; worker-src 'none'"
+        }),
+    );
     Ok(response)
 }
