@@ -317,14 +317,23 @@ fn related(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn discovery_and_execution_share_scope_checks() {
+    #[tokio::test]
+    async fn discovery_and_execution_share_scope_checks() {
         let agent = Agent {
             actor: "alice".into(),
             scopes: vec!["stores:read".into(), "artifacts:write".into()],
         };
-        let mut tools = json!({"tools":management::tools()});
+        let storage = Storage {
+            changes: tokio::sync::broadcast::channel(8).0,
+            db: sqlx::PgPool::connect_lazy("postgres://localhost/artifacts").unwrap(),
+            blobs: std::sync::Arc::new(object_store::memory::InMemory::new()),
+        };
+        let mut tools = management::call(&storage, "tools/list", json!({}))
+            .await
+            .unwrap();
         agent.filter("tools/list", &mut tools);
+        let result: ListToolsResult = serde_json::from_value(tools.clone()).unwrap();
+        assert_eq!(json!(result)["resultType"], "complete");
         for tool in management::tools() {
             let name = tool["name"].as_str().unwrap();
             assert!(scope::tool(name).is_some(), "{name} has no scope");

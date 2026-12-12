@@ -125,7 +125,7 @@ async fn invoke(storage: &Storage, name: &str, args: Value) -> Result<Value, Sta
 
 pub(super) async fn call(storage: &Storage, method: &str, params: Value) -> Result<Value, Status> {
     if method == "tools/list" {
-        return Ok(json!({"tools":tools()}));
+        return catalog::listing(json!({"tools":tools()}));
     }
     if method == "tools/call"
         && let Some(name) = params["name"].as_str()

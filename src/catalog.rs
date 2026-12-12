@@ -172,7 +172,7 @@ async fn write(
         .revision)
 }
 
-fn listing(mut page: Value) -> Output {
+pub(crate) fn listing(mut page: Value) -> Output {
     page["resultType"] = "complete".into();
     page["ttlMs"] = 0.into();
     page["cacheScope"] = "private".into();
