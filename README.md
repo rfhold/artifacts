@@ -1,5 +1,9 @@
 # Artifacts
 
+The [project website](website/) uses Cloudflare Workers Static Assets at `artifacts.rholden.dev`.
+From `website/`, run `pnpm install --frozen-lockfile`, then `pnpm dev` for a local preview or `pnpm build` for a production build.
+`pnpm run deploy` uses the Cloudflare CLI (`cf`) to publish the site.
+
 ## Run locally
 
 Configure an Authentik confidential OIDC client with the exact redirect

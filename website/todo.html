@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Todo · Artifacts</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Artifacts</a>
+    <nav><a href="/#examples">Examples</a><a href="https://github.com/rfhold/artifacts">GitHub ↗</a></nav>
+  </header>
+  <main class="example">
+    <section>
+      <small>03 / Solid · Record store · PWA</small>
+      <h1>Todo</h1>
+      <p>Todo is a shared task list. Each task lives in its own record, so two people can update different tasks at the same time.</p>
+      <p>This sample list tracks a case build. The progress bar counts all six tasks. The Open filter hides the two completed tasks while you edit the next one.</p>
+      <a href="https://github.com/rfhold/artifacts/tree/main/examples/todo/src">View source ↗</a>
+    </section>
+    <fieldset>
+      <legend>Screenshots · Select an image for full size</legend>
+      <label><input type="radio" name="view" checked> All tasks</label>
+      <label><input type="radio" name="view"> Edit task</label>
+      <a href="/screens/todo.webp"><img src="/screens/todo.webp" alt="Todo list with two of six tasks complete, progress bar and filters"></a>
+      <a href="/screens/edit.webp"><img src="/screens/edit.webp" alt="Open tasks with the title editor for Print the tray and lid"></a>
+    </fieldset>
+  </main>
+  <section class="notes">
+    <h2>Inside Todo</h2>
+    <div><h3>Keep the list current</h3><p>Todo subscribes to changes in its collection. When another person checks off a task, the app fetches the latest records and updates the count.</p></div>
+    <div><h3>Discuss a task</h3><p>Todo imports <a href="/comments.html">Comments</a> and uses each task’s ID as an anchor. A thread stays with the task when someone changes its title.</p></div>
+  </section>
+  <section class="notes" id="notifications">
+    <h2>Todo on your phone</h2>
+    <div>
+      <h3>Install Todo</h3>
+      <p>Open Todo in your browser and use its install command. On iPhone or iPad, choose <strong>Add to Home Screen</strong> on iOS or iPadOS 16.4 or later.</p>
+      <p>Launch Todo from its icon. You’ll need a connection to load the app and its tasks.</p>
+    </div>
+    <div>
+      <h3>Turn on Web Push</h3>
+      <p>Select <strong>Notify me about new tasks</strong> and allow notifications in your browser.</p>
+      <p>When someone adds a task, Todo sends its title to your device. Tap the notification to open that task directly, even if you closed Todo.</p>
+      <p>Turn alerts off in Todo on that device. Other devices keep their own preferences.</p>
+    </div>
+    <a href="/screens/notifications.webp"><img src="/screens/notifications.webp" alt="Todo on a phone with Notify me about new tasks and Disconnect device below the list"></a>
+  </section>
+  <footer><a href="/faktory.html">← Faktory Viewer</a><a href="/docs.html">Docs →</a></footer>
+</body>
+</html>

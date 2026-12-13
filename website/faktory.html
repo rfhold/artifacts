@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Faktory Viewer · Artifacts</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Artifacts</a>
+    <nav><a href="/#examples">Examples</a><a href="https://github.com/rfhold/artifacts">GitHub ↗</a></nav>
+  </header>
+  <main class="example">
+    <section>
+      <small>02 / Svelte · 3D and PDF</small>
+      <h1>Faktory Viewer</h1>
+      <p>Faktory stores CAD projects and renders their parts. This Artifacts app provides the browser interface. It turns the catalog from <a href="/inspector.html">MCP Inspector</a> into a model browser.</p>
+      <p>Here the viewer shows a Banana Pi M7 case. Rotate the model to check the vents, then switch to Instructions for the dimensions and assembly order.</p>
+      <a href="https://faktory.rholden.dev/case.html">Explore the case design ↗</a>
+    </section>
+    <fieldset>
+      <legend>Screenshots · Select an image for full size</legend>
+      <label><input type="radio" name="view" checked> 3D model</label>
+      <label><input type="radio" name="view"> Instructions</label>
+      <a href="/screens/faktory.webp"><img src="/screens/faktory.webp" alt="3D view of the vented M7 enclosure with version and output selectors"></a>
+      <a href="/screens/instructions.webp"><img src="/screens/instructions.webp" alt="M7 instructions PDF with dimensioned views, search and zoom controls"></a>
+    </fieldset>
+  </main>
+  <section class="notes">
+    <h2>Inside the viewer</h2>
+    <div><h3>Choose a version</h3><p>Open the latest successful model or a specific release. The viewer requests the selected GLB file over MCP and displays it with the Artifacts 3D viewer.</p></div>
+    <div><h3>Take it to the workshop</h3><p>Search the PDF, select text or save the guide. The STL menu offers individual parts or a ZIP with the full print set.</p></div>
+  </section>
+  <footer><a href="/inspector.html">← MCP Inspector</a><a href="/todo.html">Todo →</a></footer>
+</body>
+</html>

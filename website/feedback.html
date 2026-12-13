@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Feedback · Reusable artifacts</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Artifacts</a>
+    <nav><a href="/#examples">Examples</a><a href="https://github.com/rfhold/artifacts">GitHub ↗</a></nav>
+  </header>
+  <main class="example">
+    <section>
+      <small>06 / Reusable artifact</small>
+      <h1>Feedback</h1>
+      <p>Todo and Docs import the same feedback form. A reader can report a problem or suggest a change without leaving the page.</p>
+      <p>The standalone inbox shows the message, app version, URL and a page snapshot. The snapshot omits form values and areas the app marks as private.</p>
+      <a href="https://github.com/rfhold/artifacts/tree/main/examples/feedback">View source and roles ↗</a>
+    </section>
+    <fieldset>
+      <legend>Sample report · Select an image for full size</legend>
+      <label><input type="radio" name="view" checked> In Docs</label>
+      <label><input type="radio" name="view"> Reviewer inbox</label>
+      <a href="/screens/report.webp"><img src="/screens/report.webp" alt="Feedback form in Docs with a suggestion for a code example"></a>
+      <a href="/screens/feedback.webp"><img src="/screens/feedback.webp" alt="Feedback inbox with an idea under review, reviewer notes and a page snapshot"></a>
+    </fieldset>
+  </main>
+  <section class="notes">
+    <h2>Who sees reports?</h2>
+    <div><h3>Submitter</h3><p>Give visitors permission to create reports and snapshots. On a public app, you can allow anonymous submissions. The submitter role grants no access to read reports or browse the inbox.</p></div>
+    <div><h3>Reviewer</h3><p>Start with the Viewer role on the inbox app. The reviewer role on the submissions store lets that person read reports, add notes and update status. Grant the role separately on the snapshot store to view captures.</p></div>
+  </section>
+  <footer><a href="/comments.html">← Comments</a><a href="/#reuse">Reusable artifacts →</a></footer>
+</body>
+</html>

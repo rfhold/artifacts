@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCP Inspector · Artifacts</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Artifacts</a>
+    <nav><a href="/#examples">Examples</a><a href="https://github.com/rfhold/artifacts">GitHub ↗</a></nav>
+  </header>
+  <main class="example">
+    <section>
+      <small>01 / Svelte · MCP</small>
+      <h1>MCP Inspector</h1>
+      <p>Inspector shows what an MCP server exposes to an app. Choose a connection, browse its tools and resources, then inspect the response to a request.</p>
+      <p>Here, the server is Faktory. The Resources tab shows a sample response for <code>faktory://models</code>. The Tools tab shows the server’s five tools and the input for <code>query</code>.</p>
+      <a href="https://github.com/rfhold/artifacts/tree/main/examples/inspector/src">View source ↗</a>
+    </section>
+    <fieldset>
+      <legend>Screenshots · Select an image for full size</legend>
+      <label><input type="radio" name="view" checked> Resources</label>
+      <label><input type="radio" name="view"> Tools</label>
+      <a href="/screens/inspector.webp"><img src="/screens/inspector.webp" alt="Models resource, URI and JSON response in Inspector"></a>
+      <a href="/screens/tools.webp"><img src="/screens/tools.webp" alt="Faktory tool list with query selected and its arguments panel"></a>
+    </fieldset>
+  </main>
+  <section class="notes">
+    <h2>Inside Inspector</h2>
+    <div><h3>Try a tool</h3><p>Inspector builds a form from the tool’s input schema. Switch to JSON for nested arguments. Activity keeps the request, response and elapsed time together.</p></div>
+    <div><h3>Watch for changes</h3><p>Subscribe to a resource or open an event stream. Leave it active while you explore another tab, then return to see the messages.</p></div>
+  </section>
+  <footer><a href="/#examples">← Examples</a><a href="/faktory.html">Faktory Viewer →</a></footer>
+</body>
+</html>

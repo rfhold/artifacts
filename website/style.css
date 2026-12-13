@@ -1,0 +1,65 @@
+* { box-sizing: border-box }
+:root { --blue: #2247cf; --line: #b8c3e0; --ink: #142143 }
+body { background: #f9f9f3; color: var(--ink); margin: auto; width: min(90%, 1120px); font: 17px/1.55 system-ui, sans-serif }
+a { color: var(--blue); text-underline-offset: 4px }
+a:hover { text-decoration-thickness: 2px }
+header, footer, nav, .brand { display: flex; align-items: center; gap: clamp(12px, 3vw, 36px) }
+header, footer { padding: 24px 0; justify-content: space-between; font-size: 15px; font-weight: 600 }
+header { border-bottom: 2px solid var(--blue) }
+header a { text-decoration: none }
+nav a:hover { text-decoration: underline }
+.brand { font-size: 26px; letter-spacing: -.05em; gap: 10px; font-weight: 780 }
+.brand::before { content: ''; width: 25px; height: 18px; background: var(--blue); box-shadow: 3px 3px #f9f9f3, 5px 5px var(--blue), 8px 8px #f9f9f3, 10px 10px var(--blue); margin: -9px 10px 0 0 }
+main { display: grid; grid-template-columns: 1fr 1.06fr; gap: 6%; align-items: center; padding: clamp(40px, 6vw, 84px) 0 }
+main > * { min-width: 0; margin: 0 }
+h1, h2, h3, p { margin: 0 }
+h1, h2 { font: normal clamp(56px, 5.8vw, 84px)/.98 Georgia, serif; letter-spacing: -.055em; margin: 20px 0 24px }
+em { color: var(--blue) }
+h2 { font-size: 40px; margin: 0; line-height: 1.1 }
+h3, .entry strong { font-size: 21px; letter-spacing: -.035em }
+p { margin: 12px 0; color: #384566 }
+small { font: bold 13px/1.5 ui-monospace, monospace; color: var(--blue); letter-spacing: .06em; text-transform: uppercase }
+.action { display: inline-block; margin-top: 12px; background: var(--blue); color: white; padding: 12px 20px; text-decoration: none; font-weight: 600 }
+.action:hover { background: var(--ink) }
+img { display: block; width: 100% }
+.desk { position: relative; aspect-ratio: 1.14; background: radial-gradient(#afc1f9 1px, transparent 1px) 0 0 / 16px 16px #e1eaff; border: 1px solid var(--line) }
+.desk a, fieldset a { border: 2px solid var(--blue); box-shadow: 5px 5px var(--blue) }
+.desk a { position: absolute; width: 78%; left: 5%; top: 6% }
+.desk a:last-child { width: 65%; inset: auto 6% 7% auto }
+.desk a:hover, .desk a:focus-visible { z-index: 1; box-shadow: 5px 5px #ffa829 }
+.notes, #examples, footer { border-top: 1px solid var(--line) }
+.notes, #examples { padding: 42px 0 }
+.notes { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 32px; font-size: 16px }
+#notifications > a { width: min(100%, 320px); justify-self: center; align-self: start; border: 1px solid var(--line); cursor: zoom-in }
+#examples h2 { margin-bottom: 24px }
+#reuse { padding-top: 42px; border-top: 1px solid var(--line) }
+#examples p { max-width: 70ch }
+#examples p + .entry { margin-top: 28px }
+.entry { display: grid; grid-template-columns: 22% 1fr auto; gap: 5%; align-items: center; padding: 22px 0; border-top: 1px solid var(--line); text-decoration: none }
+.entry img { max-height: 140px; object-fit: contain; object-position: left }
+.entry strong { display: block; font-size: 26px }
+.entry span { color: var(--ink) }
+.entry::after { content: '→'; font-size: 26px }
+.entry:hover strong { text-decoration: underline }
+.example { grid-template-columns: 2fr 3fr }
+.example h1 { font-size: clamp(52px, 5vw, 74px) }
+code { overflow-wrap: anywhere; font-size: .9em }
+fieldset { border: none; margin: 0; padding: 0 }
+legend { font-size: 14px; color: #384566; padding: 0 }
+label { cursor: pointer; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-right: 14px; font-size: 16px }
+input { margin: 0; width: 16px; height: 16px; accent-color: var(--blue) }
+label:has(:checked) { color: var(--blue) }
+fieldset a { display: none; margin-top: 8px; cursor: zoom-in }
+label:first-of-type:has(:checked) ~ a:first-of-type,
+label:last-of-type:has(:checked) ~ a:last-of-type { display: block }
+@media (max-width: 900px) {
+  main, .example, .notes { grid-template-columns: 1fr; grid-auto-flow: row; gap: 28px }
+  body { max-width: 600px }
+  h1, .example h1 { font-size: clamp(44px, 10vw, 64px) }
+}
+@media (max-width: 500px) {
+  .brand { font-size: 20px }
+  header, footer { font-size: 14px }
+  .entry { grid-template-columns: 1fr auto; gap: 16px }
+  .entry img { grid-column: 1 / -1; max-height: 180px }
+}

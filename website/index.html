@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artifacts · Web apps from your MCP client</title>
+  <meta name="description" content="Create, preview and share Solid and Svelte apps. Give each app access to the data and tools it needs.">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">Artifacts</a>
+    <nav><a href="#examples">Examples</a><a href="https://github.com/rfhold/artifacts">GitHub ↗</a></nav>
+  </header>
+  <main>
+    <section>
+      <small>Solid / Svelte</small>
+      <h1>Web apps from your <em>MCP client.</em></h1>
+      <p>Artifacts gives your AI agent a place to build and host web apps. Describe a tool you need, try it in your browser, then share a link people can use without the agent.</p>
+      <p>Build a personal tracker, a team handbook or a custom interface to another MCP server. You can also <a href="#pwas">install apps and opt in to notifications</a>.</p>
+      <a class="action" href="#examples">Explore the examples ↓</a>
+    </section>
+    <div class="desk">
+      <a href="/inspector.html"><img src="./screens/inspector.webp" alt="MCP Inspector: read the Faktory model catalog"></a>
+      <a href="/faktory.html"><img src="./screens/faktory.webp" alt="Faktory Viewer: inspect the M7 case in 3D"></a>
+    </div>
+  </main>
+  <section class="notes">
+    <h2>How it works</h2>
+    <div><h3>Build a version</h3><p>Connect an agent through the Model Context Protocol (MCP). It writes the app’s files and starts a build. Open the result in an isolated browser frame.</p></div>
+    <div><h3>Connect your data</h3><p>Store records or files in Artifacts, or call tools on another server. You choose which resources the app can use. Each person connects their own account.</p></div>
+    <div><h3>Assign app roles</h3><p>Viewers use the app. Editors can also change its source and preview builds. Administrators can promote a version and manage access.</p></div>
+  </section>
+  <section class="notes" id="pwas">
+    <h2>PWAs and notifications</h2>
+    <div><h3>Install an app</h3><p>Publish an artifact as a progressive web app (PWA) with its own name, icon and colors. People can launch it from their phone or desktop. The app offers a refresh when you release an update.</p></div>
+    <div><h3>Choose what reaches you</h3><p>Apps can use Web Push to send notifications for store changes or events from a connected MCP server. Each device opts in separately. <a href="/todo.html#notifications">See how Todo alerts you to new tasks</a>, even when the app is closed.</p></div>
+  </section>
+  <section id="examples">
+    <h2>Examples</h2>
+    <a class="entry" href="/inspector.html"><img src="./screens/inspector.webp" alt=""><div><small>01 / Svelte</small><strong>MCP Inspector</strong><span>Browse tools and read the raw response from an MCP server.</span></div></a>
+    <a class="entry" href="/faktory.html"><img src="./screens/faktory.webp" alt=""><div><small>02 / Svelte</small><strong>Faktory Viewer</strong><span>Explore the same server’s models in 3D and open their assembly guides.</span></div></a>
+    <a class="entry" href="/todo.html"><img src="./screens/todo.webp" alt=""><div><small>03 / Solid · PWA</small><strong>Todo</strong><span>Share a task list and get a push notification when someone adds a task.</span></div></a>
+    <a class="entry" href="/docs.html"><img src="./screens/docs.webp" alt=""><div><small>04 / Svelte</small><strong>Docs</strong><span>Browse and edit a folder of Markdown files with inline discussions.</span></div></a>
+    <h2 id="reuse">Reusable artifacts</h2>
+    <p>Todo and Docs both import Comments and Feedback. Each app pins a version and connects it to a store. The same artifact also runs on its own as an inbox.</p>
+    <p>Assign store roles separately from app roles. For example, a visitor can submit feedback without access to the inbox. A reviewer can read reports without permission to edit the app.</p>
+    <a class="entry" href="/comments.html"><img src="./screens/thread.webp" alt=""><div><small>05 / Participant</small><strong>Comments</strong><span>Start a private thread or share it with other participants.</span></div></a>
+    <a class="entry" href="/feedback.html"><img src="./screens/feedback.webp" alt=""><div><small>06 / Submitter and reviewer</small><strong>Feedback</strong><span>Collect reports in the app and review them in a private inbox.</span></div></a>
+  </section>
+  <footer><a href="https://github.com/rfhold/artifacts#run-locally">Local setup ↗</a><a href="https://github.com/rfhold/artifacts/tree/main/examples">All example sources ↗</a></footer>
+</body>
+</html>
