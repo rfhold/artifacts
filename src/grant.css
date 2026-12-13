@@ -1,0 +1,12 @@
+:root { color-scheme:dark; background:#101820; color:#e5edf4 }
+body { font:1rem/1.55 system-ui,sans-serif; overflow-wrap:anywhere }
+a { color:#78e0d1 }
+strong { color:#ffd39a }
+form { display:flex; flex-wrap:wrap; gap:.75rem; margin-top:1rem }
+button { font:inherit; font-weight:650; min-height:3rem; padding:.6rem 1rem; border:1px solid #657e92; border-radius:.6rem; color:#e5edf4; background:#213241; cursor:pointer; flex:1 1 auto }
+button[value=approve],button[value=allow] { color:#082b28; background:#6dddd0; border-color:#6dddd0 }
+button[value=revoke],button[name=id] { color:#ffaaa2 }
+button:enabled:hover { filter:brightness(1.12) }
+button:disabled { background:#263644; border-color:#415363; color:#a0afbe; cursor:not-allowed }
+:focus-visible { outline:3px solid #99caff; outline-offset:3px }
+@media(max-width:30rem) { form { flex-direction:column } }

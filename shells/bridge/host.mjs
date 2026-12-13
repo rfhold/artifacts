@@ -39,7 +39,7 @@ async function subscribe(rule) {
     })
     if (!response.ok) throw Error('Unable to review this notification request')
     const { challenge, actor, purpose, connection, target, definition } = await response.json()
-    dialog.style.cssText = 'max-width:min(36rem,85vw);max-height:80vh;overflow:auto;overflow-wrap:anywhere'
+    dialog.style.cssText = 'color-scheme:dark;color:#e5edf4;background:#101820;border:1px solid #344653;border-radius:14px;box-sizing:border-box;max-width:min(36rem,92vw);max-height:80vh;overflow:auto;overflow-wrap:anywhere'
     const title = document.createElement('h2')
     title.textContent = 'Allow background notifications?'
     const description = document.createElement('p')
@@ -51,7 +51,7 @@ async function subscribe(rule) {
     function describe(parent, fields) {
       for (const [key, value] of Object.entries(fields)) {
         const row = document.createElement('div')
-        row.style.cssText = 'margin:8px 0;padding:10px 12px;border-left:3px solid #188979;background:#eff7f6;color:#163332'
+        row.style.cssText = 'margin:8px 0;padding:10px 12px;border-left:3px solid #6dddd0;background:#17232e;color:#e5edf4'
         const name = document.createElement('strong')
         name.textContent = key.replace(/([a-z])([A-Z])/g, '$1 $2')
         name.style.cssText = 'display:block;text-transform:capitalize'
@@ -68,6 +68,9 @@ async function subscribe(rule) {
     cancel.onclick = () => dialog.close()
     const allow = document.createElement('button')
     allow.textContent = 'Allow this rule'
+    const buttonStyle = 'font:inherit;padding:10px 14px;margin:4px;border-radius:9px;cursor:pointer;'
+    cancel.style.cssText = buttonStyle + 'border:1px solid #657e92;background:#213241;color:#e5edf4'
+    allow.style.cssText = buttonStyle + 'border:1px solid #6dddd0;background:#6dddd0;color:#082b28'
     allow.onclick = () => dialog.close('allow')
     dialog.append(title, description, details, cancel, allow)
     document.body.append(dialog)

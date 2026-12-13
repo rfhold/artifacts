@@ -2,33 +2,28 @@ use super::{Value, escape};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-pub(super) const STYLE: &str = r#"
+pub(super) const STYLE: &str = concat!(
+    include_str!("../grant.css"),
+    r#"
 * { box-sizing:border-box }
-body { margin:0; background:#f4f6fa; color:#192943; font:1rem/1.55 system-ui,sans-serif; overflow-wrap:anywhere }
+body { margin:0 }
 main { max-width:46rem; margin:auto; padding:clamp(1rem,4vw,2.5rem) 1rem 3rem }
 h1,h2,h3,h4,p { margin:0 0 .65rem }
-h1 { font-size:1rem; color:#415474; border-bottom:1px solid #c8d2e0; padding-bottom:.8rem }
+h1 { font-size:1rem; color:#a9bfce; border-bottom:1px solid #344653; padding-bottom:.8rem }
 h2 { font-size:1.65rem }
 h3 { margin-top:1.5rem }
 h4 { font-size:1.15rem }
-article,details { margin-bottom:1rem; padding:clamp(.85rem,3vw,1.35rem); background:white; border:1px solid #c8d2e0; border-radius:.8rem }
-details { background:#fff6e2; color:#704006 }
-details article { color:#192943; margin:1rem 0 0 }
+article,details { margin-bottom:1rem; padding:clamp(.85rem,3vw,1.35rem); background:#17232e; border:1px solid #344653; border-radius:.8rem }
+details { background:#32291f; color:#ffd39a; border-color:#705333 }
+details article { color:#e5edf4; margin:1rem 0 0 }
 summary { cursor:pointer; font-weight:650; padding:.65rem 0 }
 dl,dd { margin:0 }
-dt { margin-top:.8rem; font-weight:650; font-size:.9rem; color:#415474 }
+dt { margin-top:.8rem; font-weight:650; font-size:.9rem; color:#a9bfce }
 ul { display:flex; flex-wrap:wrap; gap:.4rem; padding:0; margin:.3rem 0 0; list-style:none }
-li { background:#e5edff; color:#193f81; padding:.25rem .6rem; border-radius:.45rem; max-width:100% }
+li { background:#1b403f; color:#93eee0; padding:.25rem .6rem; border-radius:.45rem; max-width:100% }
 bdi { white-space:pre-wrap }
-strong { color:#863700 }
-form { display:flex; flex-wrap:wrap; gap:.75rem; margin-top:1rem }
-button { font:inherit; font-weight:650; min-height:3rem; padding:.6rem 1rem; border:1px solid #728099; border-radius:.6rem; color:inherit; background:white; cursor:pointer; flex:1 1 auto }
-button[value=approve] { color:white; background:#204eb4; border-color:#204eb4 }
-button[value=revoke] { color:#a3212b }
-button:hover { filter:brightness(.94) }
-:focus-visible { outline:3px solid #075bc8; outline-offset:3px }
-@media(max-width:30rem) { form { flex-direction:column } }
-"#;
+"#
+);
 
 fn text(value: &Value) -> String {
     escape(value.as_str().unwrap_or("Not specified"))

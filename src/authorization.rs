@@ -173,14 +173,17 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-const PAGE: &str = r#"<!doctype html><html lang="en"><meta charset="utf-8">
+const PAGE: &str = concat!(
+    r#"<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>MCP access</title>
-<style>
-body{background:#f4f6fa;color:#192943;font:1rem/1.5 system-ui;margin:auto;max-width:42rem;padding:1.25rem;overflow-wrap:anywhere}
-h1{font-size:1.55rem}ul{padding:0;list-style:none}li{margin:.4rem 0;padding:.65rem;border-radius:.6rem;background:white}
-small{display:block;color:#415474}button{font:inherit;font-weight:600;padding:.7rem 1.4rem;border-radius:.6rem;border:1px solid #728099;background:white;color:#192943}
-button[value=allow]{background:#204eb4;color:white}form{margin-bottom:1rem}
-</style>"#;
+<style>"#,
+    include_str!("grant.css"),
+    r#"
+body{margin:auto;max-width:42rem;padding:1.25rem}
+h1{font-size:1.55rem}ul{padding:0;list-style:none}li{margin:.4rem 0;padding:.65rem;border-radius:.6rem;background:#17232e;border:1px solid #344653}
+small{display:block;color:#a9bfce}form{margin-bottom:1rem}form>*:not(button){flex-basis:100%;min-width:0}
+</style>"#
+);
 
 fn permissions(scopes: &[String]) -> String {
     scopes.iter().map(|s| {

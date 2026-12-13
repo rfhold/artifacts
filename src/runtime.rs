@@ -220,7 +220,7 @@ async fn bundle(
                 let account = account_status("Access needs review", false);
                 return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")],
                     axum::response::Html(format!(r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                    <title>Review access</title><style>body{{font:16px system-ui;color:#162235;background:#f4f6fa;margin:10vh auto;max-width:32rem;padding:1rem}}{ACCOUNT_STYLE}</style>
+                    <title>Review access</title><style>html{{color-scheme:dark;color:#e5edf4;background:#101820}}body{{font:16px system-ui;margin:10vh auto;max-width:32rem;padding:1rem}}{ACCOUNT_STYLE}#account a{{background:#6dddd0;color:#082b28}}</style>
                     <h1>Review access</h1><p>Check the requested permissions and connected accounts before opening this app.</p>{account}
                     <script>const a=document.querySelector('#account a');a.search=new URLSearchParams({{next:location.pathname+location.search+location.hash}});document.querySelector('button').onclick=()=>a.parentElement.classList.add('compact')</script>"#))).into_response());
             }
@@ -235,7 +235,7 @@ async fn bundle(
         if editing && frame.is_some() && asset_key.is_none() {
             let config = crate::identity::origin();
             return Ok(([(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; frame-ancestors {config}"))],
-                axum::response::Html(format!(r#"<!doctype html><title>Review access</title>
+                axum::response::Html(format!(r#"<!doctype html><meta name="color-scheme" content="dark"><title>Review access</title>
                 <p><a target="_blank" rel="noopener noreferrer" href="{config}/consent?build={build}">Review access in Configuration</a>, then relaunch this preview.</p>"#))).into_response());
         }
         return Err(StatusCode::FORBIDDEN);
