@@ -94,6 +94,8 @@ Artifacts prefers CIMD when advertised. It serves its own client document at
 advertises a registration endpoint, select **Force DCR (skip client metadata)**
 on the connection, save it, and start a new authorization. MCP connection
 tools expose the same option as `forceDcr`. The option applies to new flows.
+Dynamic registration sends `application_type: web` for HTTPS callbacks and
+`application_type: native` for local HTTP callbacks.
 Each user authorizes a shared server separately.
 The callback defaults to `http://localhost:8080/oauth/callback` (follows
 `ARTIFACTS_PORT`). Set `OAUTH_CALLBACK_URL` to an absolute URL at that path

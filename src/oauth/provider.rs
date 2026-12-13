@@ -286,6 +286,11 @@ impl Registration {
             return Ok(client.clone());
         }
         let mut request = public_client(callback);
+        request["application_type"] = match url(callback)?.scheme() {
+            "https" => "web",
+            _ => "native",
+        }
+        .into();
         if !scopes.is_empty() {
             request["scope"] = scopes.join(" ").into()
         }
@@ -419,6 +424,7 @@ mod tests {
                     "/register",
                     post(async |Json(request): Json<Value>| {
                         assert_eq!(request["redirect_uris"], json!([CALLBACK]));
+                        assert_eq!(request["application_type"], "web");
                         assert_eq!(request["token_endpoint_auth_method"], "none");
                         assert_eq!(request["scope"], "read");
                         Json(json!({"client_id":"dcr-client"}))
@@ -536,6 +542,7 @@ mod tests {
                 "/register",
                 post(async |Json(body): Json<Value>| {
                     assert_eq!(body["token_endpoint_auth_method"], "none");
+                    assert_eq!(body["application_type"], "native");
                     assert_eq!(body["scope"], "read write exec");
                     Json(json!({"client_id":"fixture"}))
                 }),
