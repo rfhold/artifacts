@@ -15,6 +15,8 @@ pub(super) struct Remote {
     auth: Auth,
     #[serde(default)]
     requested_scopes: Vec<String>,
+    #[serde(default)]
+    force_dcr: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -42,7 +44,8 @@ fn public(id: &str, revision: u32, body: &Value) -> Value {
             u.to_string()
         });
     json!({"id":id,"revision":revision,"displayName":body["displayName"],"endpoint":endpoint,
-        "auth":body["auth"],"requestedScopes":body["requestedScopes"],"builtin":false})
+        "auth":body["auth"],"requestedScopes":body["requestedScopes"],
+        "forceDcr":body["forceDcr"].as_bool().unwrap_or_default(),"builtin":false})
 }
 
 pub(super) async fn list_connections(storage: &Storage, _: Empty) -> Output {

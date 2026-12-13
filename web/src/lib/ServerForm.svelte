@@ -8,6 +8,7 @@
     endpoint: string
     auth: 'none' | 'dcr'
     requestedScopes: string[]
+    forceDcr?: boolean
   }
 
   let { server, save, cancel, remove }: {
@@ -36,6 +37,7 @@
       endpoint: url.href,
       auth,
       requestedScopes: [...new Set(scopes)],
+      forceDcr: data.has('forceDcr'),
     })
   }
 </script>
@@ -54,6 +56,10 @@
     </select>
   </label>
   {#if auth === 'dcr'}
+    <label class="checkbox">
+      <input type="checkbox" name="forceDcr" checked={server?.forceDcr ?? false} />
+      Force DCR (skip client metadata)
+    </label>
     <div>
       <TextField name="scopes" label="Requested scopes" placeholder="read write"
         hint="Leave blank to discover scopes automatically, or enter a space-separated list to override." value={server?.requestedScopes.join(' ')} />
@@ -77,6 +83,7 @@
 
 <style>
   label { display: grid; gap: 6px; font-weight: 550 }
+  .checkbox { display: flex; align-items: center }
   select {
     min-width: 0;
     width: 100%;

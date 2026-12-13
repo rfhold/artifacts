@@ -55,7 +55,7 @@
   listShells().then(result => shells = result).catch(() => shellError = true)
   let loadError = $state(false)
   loadArtifacts().then(rows => artifacts = rows).catch(() => loadError = true)
-  type Server = { id: string; revision: number; displayName: string; endpoint: string; auth: 'none' | 'dcr'; requestedScopes: string[] }
+  type Server = { id: string; revision: number; displayName: string; endpoint: string; auth: 'none' | 'dcr'; requestedScopes: string[]; forceDcr?: boolean }
   let servers = $state.raw<Server[]>([])
   let serverError = $state('')
   let saving = $state(false)

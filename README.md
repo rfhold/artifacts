@@ -76,7 +76,7 @@ Save, promote, then **Launch**. No connections are bound implicitly.
 ## Connect an MCP server
 
 In [MCP servers](http://localhost:8080/connections), save an HTTP endpoint,
-choose **OAuth with dynamic client registration (DCR)** and optionally set
+choose **OAuth (client metadata or dynamic registration)** and optionally set
 space-separated scopes. Leave the field blank to use the Bearer challenge's
 scopes, then fall back to all scopes advertised by the protected resource.
 If neither provides scopes, the provider decides. Explicit scopes override
@@ -90,7 +90,11 @@ container; use `host.docker.internal` for services on the Docker host.
 The provider must support authorization code with PKCE S256 and either
 dynamic registration or client ID metadata documents (CIMD). On HTTPS,
 Artifacts prefers CIMD when advertised. It serves its own client document at
-`/oauth/client-metadata.json`. Each user authorizes a shared server separately.
+`/oauth/client-metadata.json`. If a provider cannot fetch that document but
+advertises a registration endpoint, select **Force DCR (skip client metadata)**
+on the connection, save it, and start a new authorization. MCP connection
+tools expose the same option as `forceDcr`. The option applies to new flows.
+Each user authorizes a shared server separately.
 The callback defaults to `http://localhost:8080/oauth/callback` (follows
 `ARTIFACTS_PORT`). Set `OAUTH_CALLBACK_URL` to an absolute URL at that path
 if the browser uses a different address. Authorization links expire after

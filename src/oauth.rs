@@ -41,6 +41,8 @@ struct Remote {
     auth: String,
     display_name: String,
     requested_scopes: Vec<String>,
+    #[serde(default)]
+    force_dcr: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -285,6 +287,7 @@ impl Service {
                     AuthMode::None
                 } as i32,
                 requested_scopes: remote.requested_scopes,
+                force_dcr: remote.force_dcr,
             })),
         })
     }

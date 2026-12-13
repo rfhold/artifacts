@@ -256,7 +256,13 @@ impl Registration {
             token: token.clone(),
         };
         let document = metadata_id(callback);
-        if meta["client_id_metadata_document_supported"] == true {
+        if remote.force_dcr {
+            if meta["registration_endpoint"].is_null() {
+                return Err(Status::failed_precondition(
+                    "Force DCR requires an advertised registration endpoint",
+                ));
+            }
+        } else if meta["client_id_metadata_document_supported"] == true {
             if let Some(client_id) = document {
                 return Ok(registration(client_id));
             }
@@ -410,6 +416,15 @@ mod tests {
                     get(async move || Json(metadata)),
                 )
                 .route(
+                    "/register",
+                    post(async |Json(request): Json<Value>| {
+                        assert_eq!(request["redirect_uris"], json!([CALLBACK]));
+                        assert_eq!(request["token_endpoint_auth_method"], "none");
+                        assert_eq!(request["scope"], "read");
+                        Json(json!({"client_id":"dcr-client"}))
+                    }),
+                )
+                .route(
                     "/token",
                     post(
                         async |Form(fields): Form<std::collections::HashMap<String, String>>| {
@@ -420,11 +435,12 @@ mod tests {
                     ),
                 );
             let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-            let remote = Remote {
+            let mut remote = Remote {
                 endpoint: format!("{base}/mcp"),
                 auth: "dcr".into(),
                 requested_scopes: vec!["read".into()],
                 display_name: "fixture".into(),
+                force_dcr: false,
             };
             let http = Client::new();
             let reg = Registration::register(&http, &remote, CALLBACK, None)
@@ -447,6 +463,21 @@ mod tests {
                     Registration::register(&http, &remote, "http://localhost/oauth/callback", None)
                         .await
                         .is_err()
+                );
+            }
+            remote.force_dcr = true;
+            let forced = Registration::register(&http, &remote, CALLBACK, Some(&reg)).await;
+            if dcr {
+                let forced = forced.unwrap();
+                let auth = url(&forced.authorize("state", "verifier").unwrap()).unwrap();
+                assert!(
+                    auth.query_pairs()
+                        .any(|(k, v)| k == "client_id" && v == "dcr-client")
+                );
+            } else {
+                assert_eq!(
+                    forced.err().unwrap().message(),
+                    "Force DCR requires an advertised registration endpoint"
                 );
             }
             server.abort();
@@ -523,6 +554,7 @@ mod tests {
             endpoint: endpoint.clone(),
             auth: "dcr".into(),
             requested_scopes: vec![],
+            force_dcr: false,
             display_name: "fixture".into(),
         };
         let http = Client::new();

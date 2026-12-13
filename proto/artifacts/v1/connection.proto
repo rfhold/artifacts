@@ -21,6 +21,8 @@ message RemoteServer {
   string endpoint = 2;
   AuthMode auth = 3;
   repeated string requested_scopes = 4;
+  // Use dynamic client registration for new OAuth flows even if CIMD is advertised.
+  bool force_dcr = 5;
 }
 
 enum AuthMode {

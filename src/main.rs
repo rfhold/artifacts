@@ -154,7 +154,12 @@ fn validate(kind: DocumentKind, old: Option<&Value>, body: &Value) -> Result<(),
             validate_items(&body["items"], body["kind"] == "objects")?;
         }
         DocumentKind::Connection => {
-            if !body["endpoint"].is_string() || !body["displayName"].is_string() {
+            if !body["endpoint"].is_string()
+                || !body["displayName"].is_string()
+                || body
+                    .get("forceDcr")
+                    .is_some_and(|value| !value.is_boolean())
+            {
                 return Err(invalid());
             }
         }
