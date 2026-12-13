@@ -20,17 +20,22 @@ RUN npm install -g pnpm@11.29.1
 FROM node AS solid-v0
 WORKDIR /shells/solid-v0
 COPY packages/editor /packages/editor
+COPY packages/geometry /packages/geometry
+COPY packages/pdf /packages/pdf
 COPY shells/solid-v0/ .
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM node AS svelte-v0
 WORKDIR /shells/svelte-v0
 COPY packages/editor /packages/editor
+COPY packages/geometry /packages/geometry
+COPY packages/pdf /packages/pdf
 COPY shells/svelte-v0/ .
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM node AS web
 WORKDIR /web
+COPY shells/bridge/save.mjs /shells/bridge/save.mjs
 COPY packages/editor /packages/editor
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
@@ -44,6 +49,8 @@ COPY Cargo.toml Cargo.lock build.rs Dockerfile ./
 COPY .agents/skills .agents/skills
 COPY proto proto
 COPY packages/editor packages/editor
+COPY packages/geometry packages/geometry
+COPY packages/pdf packages/pdf
 COPY shells shells
 COPY builder builder
 COPY src src

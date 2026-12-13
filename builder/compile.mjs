@@ -111,6 +111,8 @@ const graph = {
     if (source === 'shell:navigation') return join(shell, '../bridge/navigation.mjs')
     if (source === 'shell:context') return join(shell, '../bridge/context.mjs')
     if (source === 'shell:editor') return join(shell, solid ? 'editor.tsx' : 'editor.ts')
+    if (source === 'shell:geometry') return require.resolve('@artifacts/geometry')
+    if (source === 'shell:pdf') return require.resolve('@artifacts/pdf')
     if (source === 'shell:config') return '\0shell:config'
     if (source.startsWith('artifact:')) return resolveArtifact(owner.key, source)
     if (source.startsWith('./') || source.startsWith('../')) {

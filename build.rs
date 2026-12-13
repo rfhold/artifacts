@@ -29,6 +29,8 @@ fn main() -> std::io::Result<()> {
         for path in [
             "builder/compile.mjs",
             "packages/editor",
+            "packages/geometry",
+            "packages/pdf",
             "shells/bridge",
             "Dockerfile",
             &format!("shells/{shell}"),

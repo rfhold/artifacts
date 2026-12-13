@@ -6,6 +6,8 @@
   "scripts": { "build": "vite build", "dev": "vite" },
   "dependencies": {
     "@artifacts/editor": "file:../../packages/editor",
+    "@artifacts/geometry": "file:../../packages/geometry",
+    "@artifacts/pdf": "file:../../packages/pdf",
     "solid-js": "1.9.20",
     "svelte": "5.60.2"
   },

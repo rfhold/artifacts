@@ -8,7 +8,7 @@ Choose the shell that matches the entry component and any component imports. Eac
 | A template with component styles and reactive state | `svelte-v0`, `src/App.svelte` | Use Svelte 5 runes and `bind:value`. |
 | Shared logic across shells | Either shell, `src/index.ts` or `src/index.js` | A library preview lists export names. Test behavior in a consumer. |
 
-Keep the current shell for small revisions. A shell change does not convert source files. Both shells expose the same bridge, context, editor, navigation and configuration APIs.
+Keep the current shell for small revisions. A shell change does not convert source files. Both shells expose the same bridge, context, editor, geometry, navigation and configuration APIs.
 
 ## Choose dependencies
 
@@ -23,6 +23,28 @@ The builder uses fixed dependencies without network access. A `package.json` in 
 For reuse, pin an artifact version under an import alias such as `ui`. `import { formatDate } from 'artifact:ui'` uses the `.` export or the entry. `import { formatDate } from 'artifact:ui/date'` requires a `date` export. The alias alone does not expose arbitrary files. Keep imports acyclic.
 
 Across shells, every file from the other shell must be plain `.js` or `.ts`. Keep that code free of framework imports, CSS, images and JSON imports. For a portable widget, expose a JS factory that accepts a DOM node and returns a cleanup function. Use same-shell imports for components.
+
+## Show a GLB model
+
+Import `mountGlbViewer` from `shell:geometry`. Mount it in a DOM element with a defined height. `await viewer.setGlb(bytes, { signal })` accepts a `Uint8Array` with up to 64 MiB of self-contained GLB v2 data. The signal is optional. Call `viewer.fit()` to reset the camera and `viewer.setGlb(null)` to clear the mesh. Call `viewer.dispose()` when the element unmounts.
+
+An optional second argument controls the preview palette. For example, `mountGlbViewer(host, { background: null, surface: '#456584', rim: '#f4f8ff' })` shows the host CSS through a transparent canvas and tints standard mesh materials with a light rim. Use a hex color for a solid background. Omit the options to keep the original model colors and dark backdrop.
+
+For an MCP resource, call `mcp.server(alias).readResource({ uri }, { signal })`. Select the item with the requested URI and `model/gltf-binary` MIME type. Decode its base64 `blob` with `Uint8Array.fromBase64`. The viewer takes bytes and does not fetch model URLs.
+
+## Show a PDF
+
+Import `mountPdfViewer` from `shell:pdf`. For MCP resources, verify the returned URI and `application/pdf` MIME type before decoding the base64 `blob`. Mount into an empty, visible element with a defined width and horizontal scrolling.
+
+```js
+const viewer = await mountPdfViewer(host, bytes, { signal, page: 1 })
+viewer.setZoom(1.5)
+const { current, total } = await viewer.search('shelf', 1)
+```
+
+Pages start at 1. Use `setZoom(1)` to fit the width. Search again with direction `1` or `-1` to move between matches. Call `viewer.dispose()` on teardown. Keep the viewer mounted while the document URI stays the same so background checks preserve selection and zoom.
+
+Import `savePdf` from `shell:bridge`. In the Save button handler, call `await savePdf(bytes, 'instructions')` with already loaded PDF bytes. The host asks the visitor before downloading `instructions.pdf`. Use a lowercase filename stem with letters, digits and hyphens. The result indicates whether the visitor accepted the prompt.
 
 ## Configure the root and its imports
 

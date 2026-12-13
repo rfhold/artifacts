@@ -4,6 +4,11 @@
   "type": "module",
   "packageManager": "pnpm@11.29.1",
   "scripts": { "build": "vite build", "dev": "vite" },
-  "dependencies": { "@artifacts/editor": "file:../../packages/editor", "svelte": "5.60.2" },
+  "dependencies": {
+    "@artifacts/editor": "file:../../packages/editor",
+    "@artifacts/geometry": "file:../../packages/geometry",
+    "@artifacts/pdf": "file:../../packages/pdf",
+    "svelte": "5.60.2"
+  },
   "devDependencies": { "vite": "8.4.2", "@sveltejs/vite-plugin-svelte": "7.3.3" }
 }

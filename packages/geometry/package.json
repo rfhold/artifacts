@@ -1,0 +1,8 @@
+{
+  "name": "@artifacts/geometry",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./viewer.js",
+  "dependencies": { "three": "0.180.0" }
+}

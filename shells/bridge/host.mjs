@@ -1,4 +1,5 @@
 import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
+import { offerPdf } from './save.js'
 
 const frame = document.querySelector('iframe')
 const notice = document.querySelector('#account')
@@ -162,6 +163,7 @@ async function handle(port, data) {
   const { id, type, method, alias, paramsJson, stream, args } = data
   if (type === 'cancel') return jobs.get(id)?.abort()
   if (!Number.isSafeInteger(id) || jobs.has(id)) return
+  if (type === 'pdf.save') return offerPdf(port, data)
   const send = message => port.postMessage({ id, ...message })
   const controller = new AbortController()
   jobs.set(id, controller)
@@ -229,7 +231,7 @@ try {
         } catch { sync() }
       } else void handle(port1, data)
     }
-    frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers() }, '*', [port2])
+    frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers(), savePdf: true }, '*', [port2])
   })
   frame.src = url
   watchUpdates()

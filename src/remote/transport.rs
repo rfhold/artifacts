@@ -223,7 +223,7 @@ impl Sse {
             return Ok(None);
         }
         if !matches!(b, b'\n' | b'\r') {
-            if self.data.len() + self.line.len() >= crate::LIMIT {
+            if self.data.len() + self.line.len() >= crate::MCP_RESPONSE_LIMIT {
                 return Err(oversize());
             }
             self.line.push(b);
@@ -269,7 +269,7 @@ fn decode(response: Response) -> Frames {
                     if let Some(message) = events.push(byte)? { yield message; }
                 }
             } else {
-                if body.len()+chunk.len() > crate::LIMIT { Err(oversize())?; }
+                if body.len()+chunk.len() > crate::MCP_RESPONSE_LIMIT { Err(oversize())?; }
                 body.extend_from_slice(&chunk);
             }
         }

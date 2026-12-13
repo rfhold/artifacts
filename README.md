@@ -381,6 +381,27 @@ Docs keeps unsaved drafts in memory across file navigation.
 A launch URL such as `/launch/{id}/guides/authoring.md?version=2`
 opens the file in that version of the app. The store still serves current content.
 
+### GLB viewer
+
+Both shells expose `mountGlbViewer(element)` from `shell:geometry`. Give the
+element a height before you mount. Pass a `Uint8Array` with self-contained
+GLB v2 bytes to `await viewer.setGlb(bytes, { signal })`. The viewer accepts
+up to 64 MiB. Drag to orbit, right-drag to pan, and scroll or pinch to zoom.
+Call `viewer.fit()` to reset the camera, `viewer.setGlb(null)` to clear the
+mesh, and `viewer.dispose()` on teardown.
+
+For MCP geometry, read the resource through `shell:bridge`, check
+`model/gltf-binary`, and decode its base64 `blob` before you pass it to the
+viewer. The viewer does not fetch model URLs.
+
+### PDF viewer
+
+Both shells export `mountPdfViewer` from `shell:pdf`. Pass a visible host
+element and a `Uint8Array` of PDF bytes. The viewer renders pages as you
+scroll and supports selection and search when the PDF includes text.
+See [the shell recipes](.agents/skills/authoring-artifacts/references/shells.md#show-a-pdf)
+for zoom, search and cleanup.
+
 ## Development
 
 The Svelte configuration SPA is in [`web`](web/). With Compose running on

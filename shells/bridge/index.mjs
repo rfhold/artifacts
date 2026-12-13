@@ -1,4 +1,5 @@
 let port
+let canSavePdf = false
 let connecting
 let aliases = []
 let closed
@@ -53,6 +54,21 @@ export function standalone() {
   return window.__artifactsPwa === true && (window.parent === window || window.origin === 'null')
 }
 function broker() { return standalone() && window.parent === window }
+export async function savePdf(bytes, name) {
+  if (!navigator.userActivation.isActive || window.parent === window) throw Error('Click Save PDF in the app.')
+  await ready()
+  if (!canSavePdf) throw Error('Reload the app to enable PDF downloads.')
+  return new Promise((resolve, reject) => {
+    const id = ++sequence
+    const done = () => pending.delete(id)
+    pending.set(id, {
+      finish(value) { done(); resolve(value) },
+      fail(error) { done(); reject(error) },
+    })
+    try { port.postMessage({ type: 'pdf.save', id, bytes, name }) }
+    catch (error) { done(); reject(error) }
+  })
+}
 function viaHost(method, ...args) {
   return new Promise((resolve, reject) => {
     const id = ++sequence
@@ -137,6 +153,7 @@ function ready() {
       window.removeEventListener('message', initialize)
       clearTimeout(timeout)
       aliases = event.data.servers
+      canSavePdf = event.data.savePdf === true
       port = event.ports[0]
       port.onmessage = receive
       port.onmessageerror = close

@@ -1,6 +1,7 @@
 import { ConnectError } from '@connectrpc/connect'
 import type { LaunchArtifactResponse } from '../gen/artifacts/v1/artifact_pb'
 import { bridge, queries } from './persistence'
+import { offerPdf } from '../../../shells/bridge/save.mjs'
 
 const cached = new Set([
   'server/discover', 'tools/list', 'resources/list', 'resources/templates/list',
@@ -114,6 +115,7 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
     if (data?.type === 'navigation.sync' && data.route !== currentRoute()) return syncRoute()
     if (data?.type === 'navigation.go') return navigate(data.route, data.replace)
     if (!Number.isSafeInteger(data?.id)) return
+    if (data.type === 'pdf.save' && port && !calls.has(data.id)) return offerPdf(port, data)
     if (data.type === 'cancel') calls.get(data.id)?.abort()
     if (data.type === 'request' && !calls.has(data.id)) void dispatch(data)
   }
@@ -127,7 +129,7 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
     port.onmessage = receive
     port.onmessageerror = onClose
     // Opaque sandbox origins require '*'; only the launch frame receives the port.
-    child.postMessage({ type: 'bridge.initialize', servers }, '*', [channel.port2])
+    child.postMessage({ type: 'bridge.initialize', servers, savePdf: true }, '*', [channel.port2])
   }
 
   window.addEventListener('message', handshake)

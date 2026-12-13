@@ -42,6 +42,7 @@ use rpc::{
 // Physical namespace retained for historical S3 keys and document foreign keys.
 const OWNER: &str = "default";
 const LIMIT: usize = 64 * 1024 * 1024;
+const MCP_RESPONSE_LIMIT: usize = 96 * 1024 * 1024;
 
 #[derive(Clone)]
 struct Storage {
@@ -413,7 +414,7 @@ async fn main() -> anyhow::Result<()> {
                 oauth.clone(),
             ))
             .max_decoding_message_size(LIMIT)
-            .max_encoding_message_size(LIMIT),
+            .max_encoding_message_size(MCP_RESPONSE_LIMIT),
         )
         .add_service(connection_service_server::ConnectionServiceServer::new(
             oauth.clone(),

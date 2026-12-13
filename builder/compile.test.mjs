@@ -259,6 +259,28 @@ async function fixture(t, shellId, source, config) {
 }
 
 for (const shell of ['solid-v0', 'svelte-v0']) {
+  test(`${shell}: bundles the GLB viewer through its exact shell import`, async t => {
+    const dist = await fixture(t, shell, `
+      import { mountGlbViewer } from "shell:geometry"
+      console.log(mountGlbViewer)
+    `)
+    const assets = join(dist, 'assets')
+    const chunks = await Promise.all((await readdir(assets)).map(file => readFile(join(assets, file), 'utf8')))
+    assert.ok(chunks.some(code => code.includes('GLB assets must be self-contained.')))
+  })
+
+  test(`${shell}: bundles PDF.js and its main-thread handler lazily`, async t => {
+    const dist = await fixture(t, shell, `
+      import { mountPdfViewer } from "shell:pdf"
+      console.log(mountPdfViewer)
+    `)
+    const assets = join(dist, 'assets')
+    const chunks = await Promise.all((await readdir(assets)).map(file => readFile(join(assets, file), 'utf8')))
+    const main = chunks.find(code => code.includes('Invalid PDF size.'))
+    assert.doesNotMatch(main, /WorkerMessageHandler/)
+    assert.ok(chunks.some(code => code.includes('globalThis.pdfjsWorker=') && code.includes('WorkerMessageHandler')))
+  })
+
   test(`${shell}: resolves the editor, navigation and root config with lazy editor chunks`, async t => {
     const dist = await fixture(t, shell, `
       import { FileEditor } from "shell:editor"
@@ -295,6 +317,7 @@ for (const shell of ['solid-v0', 'svelte-v0']) {
     assert.match(main, /bridge\.ready/)
     assert.doesNotMatch(main, /shell:bridge/)
     assert.doesNotMatch(main, /do-not-load|dynamic-library/)
+    assert.ok(chunks.every(code => !code.includes('THREE.WebGLRenderer')))
     assert.ok(chunks.some(code => code.includes('dynamic-library')))
   })
 }
@@ -309,6 +332,10 @@ for (const [source, error] of [
   ['import "node:fs"', /Unsupported import/],
   ['import "shell:bridge/private"', /Unsupported import/],
   ['import "shell:editor/private"', /Unsupported import/],
+  ['import "shell:geometry/private"', /Unsupported import/],
+  ['import "shell:pdf/private"', /Unsupported import/],
+  ['import "pdfjs-dist"', /Unsupported import/],
+  ['import "three"', /Unsupported import/],
   ['import "@artifacts/editor"', /Unsupported import/],
   ['import "svelte"', /Unsupported import/],
   ['console.log(import.meta.glob("./*"))', /import.meta.glob is unavailable/],

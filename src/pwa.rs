@@ -53,6 +53,10 @@ pub fn asset(
             "text/javascript",
             include_str!("../shells/bridge/host.mjs").into(),
         ),
+        "/_pwa/save.js" => (
+            "text/javascript",
+            include_str!("../shells/bridge/save.mjs").into(),
+        ),
         "/_pwa/sdk.js" => (
             "text/javascript",
             include_str!("../shells/bridge/index.mjs").into(),
