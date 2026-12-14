@@ -640,6 +640,12 @@ The server reconnects with the last persisted cursor, refreshes OAuth as needed
 and resumes live on truncation. Remote delivery requires a cursor-bearing
 event stream. The app need not stay open.
 
+Remote streams may send either the legacy `params.event` object or a standard
+MCP event with `eventId`, `name`, `timestamp`, `data` and `cursor`. For standard
+events, templates use `{{id}}` for the event ID and `{{data.field}}` for object
+payload fields. Each installation and rule deduplicates replayed event IDs while
+the corresponding delivery records are retained.
+
 Set `VAPID_SUBJECT` to an operator `mailto:` or HTTPS contact and preserve
 the `oauth-key` volume, which holds `.vapid.key` alongside the OAuth key.
 The web process encrypts Web Push messages for Google, Mozilla, Apple or

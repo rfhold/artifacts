@@ -164,7 +164,7 @@ async fn listen(
                     &key.1,
                     &rule.definition,
                     &rule.version,
-                    event,
+                    event.as_ref(),
                     &dedup,
                 )
                 .await?;
