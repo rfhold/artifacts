@@ -52,10 +52,83 @@ fn allowed(b: &Binding, uri: &str) -> bool {
     b.resource_prefixes.is_empty()
         || b.resource_prefixes
             .iter()
-            .any(|prefix| uri.starts_with(prefix))
+            .any(|prefix| match prefix.strip_prefix('=') {
+                Some(exact) if !b.constraints.is_empty() => uri == exact,
+                _ => uri.starts_with(prefix),
+            })
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Constraint {
+    method: String,
+    name: String,
+    arguments: Value,
+    #[serde(default)]
+    numbers: std::collections::BTreeMap<String, [f64; 2]>,
+}
+
+pub(crate) fn valid_constraints(b: &Binding) -> bool {
+    b.constraints.len() <= 512
+        && b.constraints.iter().all(|s| {
+            s.len() <= 4096
+                && serde_json::from_str::<Constraint>(s).is_ok_and(|c| {
+                    matches!(c.method.as_str(), "tools/call" | "events/stream")
+                        && !c.name.is_empty()
+                        && c.arguments.is_object()
+                        && c.numbers.iter().all(|(key, [min, max])| {
+                            min.abs() < 9_007_199_254_740_992.0
+                                && max.abs() < 9_007_199_254_740_992.0
+                                && min <= max
+                                && key.starts_with('/')
+                                && key.split('/').skip(1).all(crate::graph::alias)
+                                && c.arguments.pointer(key).is_none()
+                                && c.arguments
+                                    .pointer(key.rsplit_once('/').unwrap().0)
+                                    .is_some_and(Value::is_object)
+                        })
+                })
+        })
+}
+
+fn matches_constraint(c: &Constraint, method: &str, p: &Value) -> bool {
+    if c.method != method || p["name"] != c.name {
+        return false;
+    }
+    let Some(args) = p.get("arguments") else {
+        return c.arguments == json!({});
+    };
+    if c.numbers.is_empty() {
+        return args == &c.arguments;
+    }
+    let mut expected = c.arguments.clone();
+    for (path, [min, max]) in &c.numbers {
+        if let Some(v) = args.pointer(path) {
+            if !v.as_f64().is_some_and(|n| (*min..=*max).contains(&n)) {
+                return false;
+            }
+            let Some((parent, key)) = path.rsplit_once('/') else {
+                return false;
+            };
+            let Some(obj) = expected.pointer_mut(parent).and_then(Value::as_object_mut) else {
+                return false;
+            };
+            obj.insert(key.into(), v.clone());
+        }
+    }
+    args == &expected
+}
+
 fn visible(b: &Binding, name: &str) -> bool {
-    b.tools.is_empty() || b.tools.iter().any(|n| n == name)
+    (b.tools.is_empty() || b.tools.iter().any(|n| n == name)) && listed(b, "tools/call", name)
+}
+
+fn listed(b: &Binding, method: &str, name: &str) -> bool {
+    b.constraints.is_empty()
+        || b.constraints.iter().any(|s| {
+            serde_json::from_str::<Constraint>(s)
+                .is_ok_and(|c| c.method == method && c.name == name)
+        })
 }
 
 fn store_access(b: &Binding, p: &Value) -> Result<(), Status> {
@@ -103,6 +176,14 @@ pub fn authorize(b: &Binding, method: &str, p: &Value) -> Result<(), Status> {
     if !b.operations.contains(&(operation(method)? as i32)) {
         return Err(denied());
     }
+    if !b.constraints.is_empty()
+        && matches!(method, "tools/call" | "events/stream")
+        && !b.constraints.iter().any(|s| {
+            serde_json::from_str::<Constraint>(s).is_ok_and(|c| matches_constraint(&c, method, p))
+        })
+    {
+        return Err(denied());
+    }
     match method {
         "events/stream" if b.connection_id == "artifacts" && !b.resource_prefixes.is_empty() => {
             let args = &p["arguments"];
@@ -144,6 +225,15 @@ pub fn authorize(b: &Binding, method: &str, p: &Value) -> Result<(), Status> {
 
 fn filter(b: &Binding, method: &str, v: &mut Value) {
     match method {
+        "events/list" => {
+            if let Some(events) = v["events"].as_array_mut() {
+                events.retain(|e| {
+                    e["name"]
+                        .as_str()
+                        .is_some_and(|name| listed(b, "events/stream", name))
+                });
+            }
+        }
         "tools/list" => {
             if let Some(a) = v["tools"].as_array_mut() {
                 a.retain(|i| i["name"].as_str().is_some_and(|n| visible(b, n)))
@@ -337,6 +427,38 @@ fn page(cursor: String) -> Value {
     } else {
         json!({"cursor":cursor})
     }
+}
+
+#[test]
+fn exact_grants_reject_other_actions_targets_and_extra_arguments() {
+    let args = json!({"action":"light.turn_on","input":{"entity_id":"light.kitchen"}});
+    let b=Binding{operations:vec![3,6,9],constraints:vec![json!({"method":"tools/call","name":"execute","arguments":args,"numbers":{"/input/brightness_pct":[0,100]}}).to_string()],resource_prefixes:vec!["=smarthome://entities".into()],..Default::default()};
+    assert!(valid_constraints(&b));
+    let mut p = json!({"name":"execute","arguments":args});
+    let mut unsafe_range = b.clone();
+    unsafe_range.constraints[0] =
+        unsafe_range.constraints[0].replace("[0,100]", "[0,9007199254740993]");
+    assert!(!valid_constraints(&unsafe_range));
+    p["arguments"]["input"]["brightness_pct"] = json!(101);
+    assert!(authorize(&b, "tools/call", &p).is_err());
+    p["arguments"]["input"]["brightness_pct"] = json!(25);
+    assert!(authorize(&b, "tools/call", &p).is_ok());
+    assert!(authorize(&b, "events/stream", &p).is_err());
+    for (ptr, value) in [
+        ("/arguments/action", "lock.unlock"),
+        ("/arguments/input/entity_id", "light.bedroom"),
+        ("/name", "query"),
+    ] {
+        let mut q = p.clone();
+        *q.pointer_mut(ptr).unwrap() = json!(value);
+        assert!(authorize(&b, "tools/call", &q).is_err());
+    }
+    p["arguments"]["input"]["targets"] = json!(["light.bedroom"]);
+    assert!(authorize(&b, "tools/call", &p).is_err());
+    assert!(!allowed(&b, "smarthome://entities/other"));
+    let mut legacy = b;
+    legacy.constraints.clear();
+    assert!(!allowed(&legacy, "smarthome://entities"));
 }
 
 #[test]

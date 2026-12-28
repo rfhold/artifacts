@@ -176,6 +176,21 @@ another store grants no access. The object store checks its own prefix,
 role and ownership rules independently. For example, a Feedback reviewer
 needs a separate grant for snapshots.
 
+Bindings with nonempty constraints can restrict `resources/read` to an exact URI by prefixing the URI
+with `=` in `resourcePrefixes`. For grouped tools and event streams, set
+`constraints` to an array of JSON strings. Each line in the editor is one
+rule, for example:
+
+```json
+{"method":"tools/call","name":"execute","arguments":{"action":"light.turn_on","input":{"entity_id":"light.kitchen"}},"numbers":{"/input/brightness_pct":[0,100]}}
+```
+
+Once any rule exists, every tool call and event stream must match a rule
+by method, name and complete arguments. `numbers` maps JSON pointers under
+arguments to inclusive ranges for optional numeric fields. Provider
+validation still applies. Empty constraints retain the original binding
+behavior. Review the exact targets before approving an app.
+
 Each version declares `access.purposes` by binding alias, including
 `dep.<import>.<slot>`. The trusted host compares the effective request
 with the user's saved approval before launch. Review decisions at `/consent`.

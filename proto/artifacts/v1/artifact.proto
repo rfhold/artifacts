@@ -92,6 +92,8 @@ message Binding {
   repeated BridgeOperation operations = 3;
   repeated string tools = 4;
   repeated string resource_prefixes = 5;
+  // Optional JSON argument constraints. Each entry names a tool or event.
+  repeated string constraints = 6;
 }
 
 enum BridgeOperation {

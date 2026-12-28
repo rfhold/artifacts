@@ -13,6 +13,9 @@ struct Grant {
     tools: Vec<String>,
     #[serde(default)]
     resource_prefixes: Vec<String>,
+    /// JSON strings containing exact tool/event argument constraints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    constraints: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]

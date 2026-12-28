@@ -7,6 +7,7 @@ export type ServerBinding = {
   operations: number[]
   tools?: string[]
   resourcePrefixes?: string[]
+  constraints?: string[]
 }
 
 export type Requirements = Record<string, {

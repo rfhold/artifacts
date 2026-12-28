@@ -156,6 +156,21 @@ pub(super) fn permissions(manifest: &Value) -> String {
         if items(&manifest["publicAccess"]).iter().any(|v| v == alias) {
             html.push_str("<dt>Public access</dt><dd><strong>Public visitors can use this store grant.</strong></dd>");
         }
+        if !items(&grant["constraints"]).is_empty() {
+            list(
+                &mut html,
+                "Allowed tool and event arguments",
+                &items(&grant["constraints"])
+                    .iter()
+                    .map(|s| {
+                        let rule = serde_json::from_str::<Value>(s.as_str().unwrap_or_default())
+                            .unwrap_or_default();
+                        Value::String(rule.to_string())
+                    })
+                    .collect::<Vec<_>>(),
+                "None",
+            );
+        }
         html.push_str("</dl></article>");
     }
     html

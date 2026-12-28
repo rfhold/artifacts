@@ -55,6 +55,10 @@
       <label>Tool names<input placeholder="All tools" value={row.tools?.join(', ')} oninput={e => row.tools = split(e.currentTarget.value)} /></label>
       <label>Resource URI prefixes<input placeholder="All resources" value={row.resourcePrefixes?.join(', ')} oninput={e => row.resourcePrefixes = split(e.currentTarget.value)} /></label>
       <small>Separate entries with commas. Blank allows all for selected operations.</small>
+      <label>Tool and event constraints
+        <textarea rows="3" value={row.constraints?.join('\n')} oninput={e => row.constraints = e.currentTarget.value.split('\n').filter(line => line.trim())}></textarea>
+      </label>
+      <small>One JSON object per line with method, name and arguments. When present, only matching calls and event streams are allowed and = before a resource URI means an exact match.</small>
       {#if row.connectionId === 'artifacts'}
         <small>For public access, select Call tools. List only store tools and explicit prefixes such as <code>artifacts://stores/&lt;store-id&gt;/</code>.</small>
       {/if}

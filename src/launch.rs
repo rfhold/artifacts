@@ -58,6 +58,7 @@ pub fn bindings(version: &Value) -> Result<Vec<Binding>, Status> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
                 || !aliases.insert(b.alias.clone())
+                || !crate::bridge::valid_constraints(&b)
                 || (b.connection_id != "artifacts" && Uuid::parse_str(&b.connection_id).is_err())
                 || b.operations
                     .iter()
