@@ -508,6 +508,10 @@ For MCP geometry, read the resource through `shell:bridge`, check
 `model/gltf-binary`, and decode its base64 `blob` before you pass it to the
 viewer. The viewer does not fetch model URLs.
 
+For part-by-part views, `readParts(bytes)` returns the named parts of a GLB in
+millimetres, and `createScene(element)` draws them with cuts, pull-apart and
+picking. See [the shell recipes](.agents/skills/authoring-artifacts/references/shells.md#show-a-model-part-by-part).
+
 ### PDF viewer
 
 Both shells export `mountPdfViewer` from `shell:pdf`. Pass a visible host

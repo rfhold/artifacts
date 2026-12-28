@@ -30,6 +30,25 @@ Import `mountGlbViewer` from `shell:geometry`. Mount it in a DOM element with a 
 
 An optional second argument controls the preview palette. For example, `mountGlbViewer(host, { background: null, surface: '#456584', rim: '#f4f8ff' })` shows the host CSS through a transparent canvas and tints standard mesh materials with a light rim. Use a hex color for a solid background. Omit the options to keep the original model colors and dark backdrop.
 
+## Show a model part by part
+
+`shell:geometry` also exports a lower-level scene. It adds no gestures, so connect your own.
+
+```js
+import { boxOf, createScene, pullApart, readParts } from 'shell:geometry'
+
+const parts = await readParts(bytes, { signal, name: 'model' })
+const scene = createScene(host)
+const away = pullApart(parts)
+scene.set(parts, Object.fromEntries(Object.keys(parts).map(id => [id, { away: away[id] }])))
+```
+
+- `readParts` returns `{ id: part }` in millimetres, with Y up. Each part has `min`, `max`, `size` and `area`. `name` names a part whose node has no useful name.
+- `splitParts(part, alone)` splits a single merged mesh by matching parts that were also exported alone. `sameShape(a, b)` compares two parts in place. `boxOf(parts)` gives their shared box. `footprint(parts, cell)` gives their shadow on the bed as cells.
+- Give the host a size and `position: relative`. Set `scene.yaw`, `pitch`, `zoom`, `pull` (0 to 1), `cut` (0 to 1, or `null`) and `axis` (`'x'`, `'y'` or `'z'`), then call `scene.touch()`.
+- `scene.pick(clientX, clientY)` returns `{ id, point }` or `null`. `scene.project(id, point)` returns the position in the host.
+- All scenes share one WebGL context. A scene stops and frees its parts when its host leaves the page.
+
 For an MCP resource, call `mcp.server(alias).readResource({ uri }, { signal })`. Select the item with the requested URI and `model/gltf-binary` MIME type. Decode its base64 `blob` with `Uint8Array.fromBase64`. The viewer takes bytes and does not fetch model URLs.
 
 ## Show a PDF
