@@ -146,7 +146,7 @@
   <Button label={`Preview v${version}`} title="Build and open preview" variant="secondary" disabled={locked} onclick={() => act('preview')} />
 {/if}
 <Button label={`Build v${version}`} variant="secondary" disabled={locked || !!(current && running(current))} onclick={() => act('build')} />
-<Button label={`Promote v${version}`} disabled={locked || (!!pending && pending === current?.id)} onclick={() => act('promote')} />
+<Button label={`Promote v${version}`} variant="secondary" disabled={locked || (!!pending && pending === current?.id)} onclick={() => act('promote')} />
 <Button label={open ? 'Hide builds' : 'Builds'} variant="secondary" aria-expanded={open} onclick={() => { open = !open; refresh++ }} />
 {#if error || loadError}<p role="alert">{error || loadError}</p>{/if}
 {#if open}

@@ -87,6 +87,22 @@ async fn request(
         return Err(Status::invalid_argument("Version must be positive"));
     }
     let mut tx = db.begin().await.map_err(internal)?;
+    let active = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM users WHERE id=$1 AND NOT suspended
+          AND (revoked_at IS NULL OR revoked_at<now()) FOR SHARE)",
+    )
+    .bind(&actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if !active
+        || (access::session().is_some()
+            && !crate::identity::lock_session(&mut tx, &actor, access::session())
+                .await
+                .map_err(internal)?)
+    {
+        return Err(Status::unauthenticated("Account access revoked"));
+    }
     // Serialize even the first request. Like worker completion, lock build before document.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(artifact.to_string())
@@ -95,9 +111,7 @@ async fn request(
         .map_err(internal)?;
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM builds WHERE artifact_id=$1 AND version=$2
-         AND status IN ('queued','running') AND EXISTS (
-             SELECT FROM pgmq.q_builds q WHERE q.message->>'build_id'=builds.id::text
-             AND q.message->>'actor'=$3) FOR UPDATE",
+         AND status IN ('queued','running') AND actor=$3 FOR UPDATE",
     )
     .bind(artifact)
     .bind(version)
@@ -148,19 +162,12 @@ async fn request(
                 .map_err(internal)?
             };
             let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO builds (artifact_id, version, shell_id, digest, output, cached, status, finished_at)
+                "INSERT INTO builds (artifact_id, version, shell_id, digest, output, cached, status, finished_at, actor)
                  VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6 THEN 'succeeded' ELSE 'queued' END,
-                         CASE WHEN $6 THEN now() END) RETURNING id"
+                         CASE WHEN $6 THEN now() END,$7) RETURNING id"
             ).bind(artifact).bind(version).bind(graph.shell_id).bind(graph.digest)
-                .bind(&cached).bind(cached.is_some()).fetch_one(&mut *tx).await.map_err(internal)?;
-            if cached.is_none() {
-                sqlx::query("SELECT pgmq.send('builds',jsonb_build_object('build_id',$1::text,'actor',$2::text))")
-                    .bind(id.to_string())
-                    .bind(&actor)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(internal)?;
-            } else {
+                .bind(&cached).bind(cached.is_some()).bind(&actor).fetch_one(&mut *tx).await.map_err(internal)?;
+            if cached.is_some() {
                 sqlx::query("INSERT INTO build_logs(build_id,attempt,stream,content)
                     VALUES ($1,0,'system','Cache hit. Reused a completed bundle without running the compiler.')")
                     .bind(id).execute(&mut *tx).await.map_err(internal)?;

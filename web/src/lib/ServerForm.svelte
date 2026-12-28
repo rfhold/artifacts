@@ -88,8 +88,8 @@
     min-width: 0;
     width: 100%;
     padding: 10px;
-    background: var(--surface);
-    border: 1px solid var(--border);
+    background: var(--plate);
+    border: 1px solid var(--line);
     border-radius: var(--radius);
     font-weight: 400;
   }

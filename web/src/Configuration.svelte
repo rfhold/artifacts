@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ChevronRight, FileCode2, Plus, Plug, User } from '@lucide/svelte'
+  import { ChevronRight, Plus, Plug, User } from '@lucide/svelte'
+  import Users from './Users.svelte'
   import Sharing from './lib/Sharing.svelte'
   import { get, warnings } from './lib/access'
   import { Button, EmptyState, TextField } from './lib/ui'
@@ -71,6 +72,23 @@
     fragment = location.hash
   }
   let launchId = $derived(path.match(/^\/launch\/([^/]+)(?:\/|$)/)?.[1])
+  let admin = $state<'checking' | 'allowed' | 'denied' | 'error'>('checking')
+  let retry = $state(0)
+  $effect(() => {
+    if (launchId) return
+    profile
+    retry
+    const controller = new AbortController()
+    fetch('/api/admin/users', { cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (response.status === 403) return 'denied'
+        if (!response.ok || !Array.isArray((await response.json()).users)) return 'error'
+        return 'allowed'
+      })
+      .then(result => { if (!controller.signal.aborted) admin = result })
+      .catch(() => { if (!controller.signal.aborted) admin = 'error' })
+    return () => controller.abort()
+  })
   let status = $derived(launchId ? [] : warnings('/notifications/status'))
   let dirty = $state(false)
   let configuring = $derived(path === '/connections' || path.startsWith('/connections/'))
@@ -78,7 +96,7 @@
   let server = $derived(servers.find(item => path === `/connections/${item.id}`))
   let current = $derived(artifacts?.find(item => path === `/artifacts/${item.id}`))
   let heading = $derived(path === '/profile' ? 'Profile' : path === '/origins' ? 'Origins' : exploring ? 'Data stores' : path === '/connections' ? 'MCP servers' : path === '/connections/new' ? 'Add MCP server' :
-    server ? 'Edit MCP server' : path === '/' ? 'Artifacts' : path === '/artifacts/new' ? 'New artifact' :
+    server ? 'Edit MCP server' : path === '/' ? 'Library' : path === '/users' ? 'Users' : path === '/artifacts/new' ? 'New artifact' :
     current ? current.versions.at(-1)!.title : 'Page not found')
 
   function navigate(url: string) {
@@ -127,14 +145,17 @@
 {:else}
 <header>
   <nav>
-      <a href="/" onclick={follow}><img src="/favicon.svg" alt="" width="30" />Configuration</a>
+    <a href="/" class="brand" onclick={follow}>ARTIFACTS</a>
     <div class="tabs">
-      <a href="/" onclick={follow} aria-current={path === '/' || path.startsWith('/artifacts/') ? 'page' : undefined}>Artifacts</a>
+      <a href="/" onclick={follow} aria-current={path === '/' || path.startsWith('/artifacts/') ? 'page' : undefined}>Library</a>
       <a href="/origins" onclick={follow} aria-current={path === '/origins' ? 'page' : undefined}>Origins</a>
       <a href="/connections" onclick={follow} aria-current={configuring ? 'page' : undefined}>MCP servers</a>
       <a href="/stores" onclick={follow} aria-current={exploring ? 'page' : undefined}>Stores</a>
+      {#if admin === 'allowed'}
+        <a href="/users" onclick={follow} aria-current={path === '/users' ? 'page' : undefined}>Users</a>
+      {/if}
     </div>
-    <a href="/profile" class="profile" onclick={follow}><User size={16} />{profile.name || 'Profile'}</a>
+    <a href="/profile" class="profile" onclick={follow} aria-current={path === '/profile' ? 'page' : undefined}><User size={16} aria-hidden="true" />{profile.name || 'Profile'}</a>
   </nav>
 </header>
 
@@ -144,7 +165,23 @@
   {:catch}
     <p class="notice">Could not check notification rules.</p>
   {/await}
-  {#if exploring}
+  {#if path === '/users'}
+    <div class="heading">
+      <h1>Users</h1>
+      {#if admin === 'allowed'}<span>Platform admin</span>{/if}
+    </div>
+    {#if admin === 'allowed'}
+      <Users />
+    {:else if admin === 'checking'}
+      <p role="status">Checking access…</p>
+    {:else if admin === 'error'}
+      <p role="alert">Could not check administrator access.</p>
+      <Button label="Try again" onclick={() => { admin = 'checking'; retry++ }} />
+    {:else}
+      <p role="alert">Only platform administrators can manage users.</p>
+      <a href="/" onclick={follow}>Back to library</a>
+    {/if}
+  {:else if exploring}
     {#key path}
       <StoreExplorer {path} {navigate} bind:dirty />
     {/key}
@@ -157,6 +194,11 @@
       <Button label="Add server" icon={Plus} onclick={() => navigate('/connections/new')} />
     {/if}
   </div>
+  {#if path === '/' && artifacts}
+    <h2 class="shared">Your artifacts · {artifacts.length}</h2>
+  {:else if current}
+    <a class="back" href="/" onclick={follow}>← Library</a>
+  {/if}
   <div class="panel">
     {#if configuring && serverError}<p role="alert" class="row">{serverError}</p>{/if}
     {#if path === '/profile'}
@@ -207,21 +249,23 @@
         <ServerForm {server} save={updateServer} cancel={() => navigate('/connections')} remove={() => updateServer()} />
       {/key}
     {:else if !artifacts}
-      <p class="row">{loadError ? 'Could not load artifacts.' : 'Loading artifacts…'}</p>
+      <p class="row" role={loadError ? 'alert' : 'status'}>{loadError ? 'Could not load artifacts.' : 'Loading artifacts…'}</p>
     {:else if path === '/'}
       {#each artifacts as artifact (artifact.id)}
         {@const latest = artifact.versions.at(-1)!}
+        {@const title = typeof latest?.title === 'string' && latest.title.trim() || 'Untitled artifact'}
         <a class="row" href="/artifacts/{artifact.id}" onclick={follow}>
-          <FileCode2 size={20} />
-          <div><strong>{latest.title}</strong><p>{shells.find(s => s.id === latest.shellId)?.displayName ?? latest.shellId} · {latest.entry} · v{artifact.versions.length}</p></div>
-          <span>{artifact.promoted ? `Promoted v${artifact.promoted}` : 'Not promoted'}</span>
-          <ChevronRight size={17} />
+          <span class="initial" aria-hidden="true">{[...title][0]}</span>
+          <div><strong>{title}</strong><p>{shells.find(s => s.id === latest?.shellId)?.displayName ?? latest?.shellId} · {latest?.entry}</p>
+            <span>{artifact.promoted ? `v${artifact.promoted} live` : 'Not promoted'}{artifact.promoted !== artifact.versions.length ? ` · v${artifact.versions.length} draft` : ''}</span>
+          </div>
+          <span class="action">Edit <ChevronRight size={16} /></span>
         </a>
       {:else}
         <EmptyState title="No artifacts yet" description="Create an artifact to configure its shell and entry file." />
       {/each}
     {:else if (current || path === '/artifacts/new') && !shells.length}
-      <p class="row">{shellError ? 'Could not load shells.' : 'Loading shells…'}</p>
+      <p class="row" role={shellError ? 'alert' : 'status'}>{shellError ? 'Could not load shells.' : 'Loading shells…'}</p>
     {:else if current || path === '/artifacts/new'}
       {#key path}
         <ArtifactEditor artifact={current} {artifacts} {shells} {navigate} bind:dirty updated={rows => artifacts = rows} />
@@ -238,7 +282,7 @@
           {#each result.artifacts as item (item.id)}
             <a class="row" href={item.origin} rel="noreferrer">
               <div><strong>{item.title}</strong><p>{item.origin}</p></div>
-              Open <ChevronRight size={17} />
+              <span class="action">Launch <ChevronRight size={16} /></span>
             </a>
           {/each}
         </div>
@@ -252,38 +296,47 @@
 {/if}
 
 <style>
-  header { background: var(--surface); border-bottom: 1px solid var(--border) }
-  nav, .heading, a, span { display: flex; align-items: center; gap: 10px }
-  nav, .heading { justify-content: space-between }
-  nav { max-width: 1160px; margin: auto; padding: 18px 5% }
-  nav a { font-size: 18px; font-weight: 680; letter-spacing: -.04em }
-  .profile { font-size: 14px; overflow-wrap: anywhere }
+  header { border-bottom: 1px solid var(--border) }
+  nav, .heading, nav a, a.row, span { display: flex; align-items: center; gap: var(--gap) }
+  nav, .heading { justify-content: space-between; flex-wrap: wrap }
+  nav { width: min(92%, 1080px); margin: auto; padding: 12px 0 }
+  nav a, a.row { text-decoration: none; min-height: var(--target) }
+  nav a { color: var(--muted); font-size: 14px }
+  nav a:hover, nav a[aria-current], .brand { color: var(--accent) }
+  nav a[aria-current] { text-decoration: underline; text-underline-offset: 6px }
+  .brand { font: 24px var(--dots) }
+  .profile { max-width: 22%; gap: 6px; overflow-wrap: anywhere }
   code { display: block; margin: 12px 0 20px; overflow-wrap: anywhere; user-select: all }
-  .shared { margin: 28px 0 12px }
+  .shared { margin: 28px 0 10px; font-size: 13px; color: var(--muted) }
+  .back { display: inline-block; margin-bottom: 16px }
   .notice { margin-bottom: 16px; padding: 14px; border-radius: var(--radius); background: var(--tint); color: var(--ink) }
-  .tabs { display: flex; gap: 4px; margin: 0 auto 0 24px }
-  .tabs a { padding: 7px 12px; font-size: 14px; font-weight: 500; letter-spacing: normal; color: var(--muted) }
-  .tabs a:hover { color: var(--ink) }
-  .tabs a[aria-current] { background: var(--tint); color: var(--accent); border-radius: var(--radius) }
-  @media (max-width: 680px) {
-    nav { flex-wrap: wrap }
-    .tabs { order: 3; width: 100%; margin: 6px 0 0; flex-wrap: wrap }
-    h1 { font-size: 21px }
-    .row { gap: 8px; padding: 14px }
-  }
-  span { color: var(--muted); font-size: 13px; gap: 6px }
-  main { margin: clamp(32px, 7vw, 76px) auto; width: min(90%, 800px) }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-left: auto }
+  span { color: var(--system); font-size: 13px; gap: 6px }
+  .initial { flex: none; width: 44px; height: 44px; justify-content: center; font: 26px var(--dots); background: var(--plate); border-radius: var(--radius); overflow: hidden }
+  .action { padding: 8px 12px; background: var(--plate); border: 1px solid var(--line); border-radius: var(--radius); color: var(--accent) }
+  main { margin: clamp(30px, 5vw, 48px) auto; width: min(92%, 880px) }
   main.exploring { width: min(92%, 1080px); margin-top: 36px }
   .heading { margin-bottom: 22px }
   .panel {
     background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: calc(var(--radius) + 4px);
-    box-shadow: 0 2px 4px #191b2405;
+    border: 1px solid var(--line);
+    border-radius: var(--panel-radius);
   }
   .row { gap: var(--gap); padding: 20px }
   .row + .row { border-top: 1px solid var(--border) }
-  .row:hover { color: var(--accent) }
+  a.row { color: var(--ink) }
+  a.row:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit }
+  a.row:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit }
+  a.row:hover { background: var(--tint) }
   .row div { flex: 1; min-width: 0; overflow-wrap: anywhere }
-  .row p { font-size: 13px }
+  .row div p { font-size: 13px; color: var(--muted) }
+  @media (max-width: 890px) {
+    nav { gap: 4px; padding: 8px 0 }
+    .profile { max-width: 42% }
+    .tabs { order: 3; width: 100%; gap: 0 14px }
+    .tabs a { font-size: 13px }
+    .initial { display: none }
+    a.row, .heading { gap: 8px }
+    .row { padding: 14px }
+  }
 </style>

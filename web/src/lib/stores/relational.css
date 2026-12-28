@@ -6,7 +6,7 @@
 .rel .field { border-top: 1px solid var(--border); padding-top: 12px; font-size: 13px }
 .rel select, .rel .control {
   display: block; width: 100%; min-width: 0; padding: 9px; color: var(--ink);
-  background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--plate); border: 1px solid var(--line); border-radius: var(--radius);
 }
 .rel input { accent-color: var(--accent) }
 .rel button[aria-label], .rel .link {

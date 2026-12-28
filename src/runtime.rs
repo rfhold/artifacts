@@ -58,13 +58,7 @@ pub fn authority(headers: &HeaderMap, uri: &Uri) -> Result<String, StatusCode> {
     Ok(host.to_ascii_lowercase())
 }
 
-const ACCOUNT_STYLE: &str = r#"
-#account{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));right:12px;max-width:calc(100vw - 44px);background:#162235;color:white;display:flex;align-items:center;gap:10px;border-radius:14px;padding:6px 4px 6px 16px;box-shadow:0 4px 24px #0004;font-size:14px}
-#account a{position:static;white-space:nowrap;font-weight:600;text-decoration:none;padding:10px 14px;background:white;color:#162235;border-radius:8px}
-#account button{background:none;color:inherit;font-size:22px;cursor:pointer;border:0;width:40px;height:44px}
-#account.compact{padding:0}#account.compact :is(span,button){display:none}#account.compact a{border:1px solid #aaa}
-#account[hidden],body:has(#update:not([hidden])) #account{display:none}
-"#;
+const ACCOUNT_STYLE: &str = include_str!("launch.css");
 
 fn account_status(message: &str, guest: bool) -> String {
     let (path, label) = if guest {
@@ -220,7 +214,7 @@ async fn bundle(
                 let account = account_status("Access needs review", false);
                 return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")],
                     axum::response::Html(format!(r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                    <title>Review access</title><style>html{{color-scheme:dark;color:#e5edf4;background:#101820}}body{{font:16px system-ui;margin:10vh auto;max-width:32rem;padding:1rem}}{ACCOUNT_STYLE}#account a{{background:#6dddd0;color:#082b28}}</style>
+                    <title>Review access</title><style>html{{color-scheme:dark;color:#c4c7cd;background:#000}}body{{font:15px/1.55 system-ui;margin:10vh auto;max-width:32rem;padding:1rem}}h1{{color:#faf5eb}}{ACCOUNT_STYLE}</style>
                     <h1>Review access</h1><p>Check the requested permissions and connected accounts before opening this app.</p>{account}
                     <script>const a=document.querySelector('#account a');a.search=new URLSearchParams({{next:location.pathname+location.search+location.hash}});document.querySelector('button').onclick=()=>a.parentElement.classList.add('compact')</script>"#))).into_response());
             }
@@ -338,10 +332,8 @@ async fn bundle(
                 let background = look.background;
                 let html = format!(
                     r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
-                <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}a{{position:fixed;right:.4rem;bottom:.4rem;background:#fff;color:#162235;padding:.4rem;border-radius:.4rem;font-size:13px}}
-                {ACCOUNT_STYLE}
-                #update{{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:85vw;background:#162235;color:white;padding:12px 16px;border-radius:12px;box-shadow:0 4px 24px #0004}}
-                #update button{{cursor:pointer;font:inherit;border:0;border-radius:6px;margin-left:8px;padding:6px 10px}}#later{{background:none;color:white}}</style>
+                <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}
+                {ACCOUNT_STYLE}</style>
                 <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>
                 <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>{account}
                 <div id="update" role="status" hidden>Update ready<button id="refresh">Refresh</button><button id="later">Later</button></div></body></html>"#
@@ -378,8 +370,11 @@ async fn bundle(
     let mime = mime_guess::from_path(file).first_or_octet_stream();
     let body = if file == "index.html" {
         if frame.is_none() {
-            let id:Uuid=sqlx::query_scalar("INSERT INTO launches(owner_id,build_id,origin_id,actor) VALUES($1,$2,$3,$4) RETURNING id")
-                .bind(crate::OWNER).bind(build).bind(origin_id).bind(&actor).fetch_one(db).await.map_err(internal)?;
+            let id:Uuid=sqlx::query_scalar("INSERT INTO launches(owner_id,build_id,origin_id,actor,browser_session)
+                SELECT $1,$2,$3,$4,foreground_session FROM installations
+                WHERE id=$5 AND actor=$4 AND paired AND foreground_session IS NOT NULL RETURNING id")
+                .bind(crate::OWNER).bind(build).bind(origin_id).bind(&actor).bind(device)
+                .fetch_optional(db).await.map_err(internal)?.ok_or(StatusCode::FORBIDDEN)?;
             frame = Some(consent::frame_key(id));
         }
         let key = frame.as_deref().ok_or(StatusCode::FORBIDDEN)?;

@@ -70,7 +70,7 @@
   header label { flex:1; min-width:120px }
   fieldset { border:1px solid var(--border); border-radius:var(--radius); padding:14px; margin:0 }
   div { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px }
-  input:not([type=checkbox]),select { padding:9px; background:var(--surface); color:var(--ink); border:1px solid var(--border); border-radius:var(--radius); min-width:0 }
+  input:not([type=checkbox]),select { padding:9px; background:var(--plate); color:var(--ink); border:1px solid var(--line); border-radius:var(--radius); min-width:0 }
   small { color:var(--muted) }
   .check { font-weight:400; font-size:14px }
 </style>

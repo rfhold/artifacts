@@ -8,6 +8,10 @@ export const publicUrl = `https://${hostname}`;
 if (new URL(publicUrl).origin !== publicUrl || hostname.includes("*")) throw new Error("Invalid hostname");
 const browser = browserApplication(publicUrl, config.require("authentikBaseUrl"), config.require("slug"));
 const legacySubject = config.get("legacySubject");
+const adminSubject = config.get("platformAdminSubject");
+if (adminSubject !== undefined && (!/^[!-~]{1,255}$/.test(adminSubject) || adminSubject.includes("$"))) {
+  throw new Error("platformAdminSubject requires an explicit OIDC subject");
+}
 if (legacySubject !== undefined && (!/^[!-~]{1,255}$/.test(legacySubject) || legacySubject.includes("$"))) {
   throw new Error("legacySubject requires an explicit OIDC subject");
 }
@@ -108,7 +112,24 @@ const keys = new k8s.core.v1.PersistentVolumeClaim("artifacts-keys", {
 }, { protect });
 
 const secret = (name: pulumi.Input<string>, key: string) => ({ secretKeyRef: { name, key } });
+const credentials = new pulumi.Stash("nats-credentials", {
+  input: pulumi.secret(process.env.PULUMI_NATS_CREDENTIALS ?? ""),
+}, { additionalSecretOutputs: ["output"] }).output.apply(value => {
+  if (typeof value !== "string" || Buffer.byteLength(value) > 16384 || value.includes("\0") ||
+      !/-----BEGIN NATS USER JWT-----\s+[A-Za-z0-9_.-]+\s+------END NATS USER JWT------/.test(value) ||
+      !/-----BEGIN USER NKEY SEED-----\s+SU[A-Z2-7]+\s+------END USER NKEY SEED------/.test(value)) {
+    throw new Error("Missing or invalid NATS credentials");
+  }
+  return value;
+});
+const natsSecret = new k8s.core.v1.Secret("artifacts-nats", {
+  metadata: { namespace: namespace.metadata.name, labels },
+  immutable: true,
+  stringData: { "nats.creds": credentials },
+}, { replaceOnChanges: ["stringData"] });
 const commonEnv: k8s.types.input.core.v1.EnvVar[] = [
+  { name: "NATS_URL", value: "nats://nats.nats.svc.cluster.local:4222" },
+  { name: "NATS_CREDENTIALS_FILE", value: "/etc/nats/nats.creds" },
   { name: "DATABASE_URL", valueFrom: secret("artifacts-postgres-app", "uri") },
   { name: "PGSSLMODE", value: "verify-full" },
   { name: "PGSSLROOTCERT", value: "/etc/postgres/ca.crt" },
@@ -125,6 +146,7 @@ const oidcSecret = new k8s.core.v1.Secret("artifacts-oidc", {
   stringData: { OIDC_CLIENT_SECRET: browser.clientSecret },
 }, { dependsOn: browser.application, replaceOnChanges: ["stringData"] });
 const webEnv: k8s.types.input.core.v1.EnvVar[] = [
+  ...(adminSubject === undefined ? [] : [{ name: "PLATFORM_ADMIN_SUBJECT", value: adminSubject }]),
   { name: "ARTIFACTS_ORIGIN", value: publicUrl },
   { name: "OIDC_ISSUER", value: browser.issuer },
   { name: "OIDC_CLIENT_ID", value: browser.clientId },
@@ -137,6 +159,7 @@ const webEnv: k8s.types.input.core.v1.EnvVar[] = [
 ];
 
 const selector = (component: string) => ({ ...labels, "app.kubernetes.io/component": component });
+const builderOnly = config.getBoolean("builderOnly") ?? false;
 for (const component of ["web", "builder"]) {
   const web = component === "web";
   const name = web ? "artifacts" : "artifacts-builder";
@@ -144,7 +167,7 @@ for (const component of ["web", "builder"]) {
   new k8s.apps.v1.Deployment(name, {
     metadata: metadata(name),
     spec: {
-      replicas: 1,
+      replicas: web && builderOnly ? 0 : 1,
       strategy: { type: "Recreate" },
       selector: { matchLabels: podLabels },
       template: {
@@ -173,11 +196,13 @@ for (const component of ["web", "builder"]) {
             ports: web ? [{ name: "http", containerPort: 8080 }, { name: "runtime", containerPort: 8081 }] : [],
             readinessProbe: web ? { httpGet: { path: "/", port: "http" }, periodSeconds: 5 } : undefined,
             volumeMounts: [
+              { name: "nats", mountPath: "/etc/nats", readOnly: true },
               { name: "ca", mountPath: "/etc/postgres", readOnly: true },
               web ? { name: "keys", mountPath: "/var/lib/artifacts" } : { name: "tmp", mountPath: "/tmp" },
             ],
           }],
           volumes: [
+            { name: "nats", secret: { secretName: natsSecret.metadata.name, defaultMode: 0o440 } },
             { name: "ca", secret: { secretName: "artifacts-postgres-ca", items: [{ key: "ca.crt", path: "ca.crt" }] } },
             web ? { name: "keys", persistentVolumeClaim: { claimName: keys.metadata.name } }
               : { name: "tmp", emptyDir: { medium: "Memory", sizeLimit: "256Mi" } },

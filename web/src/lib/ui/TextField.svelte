@@ -20,13 +20,13 @@
 {/if}
 
 <style>
-  label { display: grid; gap: 6px; font-weight: 550 }
+  label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-weight: 500 }
   input {
     min-width: 0;
-    border: 1px solid var(--border);
+    border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 9px 12px;
-    background: var(--surface);
+    background: var(--plate);
     font-weight: 400;
   }
   small { display: block; color: var(--muted); margin-top: 5px; font-size: 13px }

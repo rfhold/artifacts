@@ -1,6 +1,10 @@
 mod web;
 
-use crate::{OWNER, access, stores};
+use crate::{
+    OWNER, access,
+    queue::{self, Kind, Queue},
+    stores,
+};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -13,6 +17,7 @@ use web::{Sender, Subscription};
 static SENDER: OnceLock<Sender> = OnceLock::new();
 
 pub async fn init(db: PgPool) -> Result<()> {
+    let mut queue = Queue::open(Kind::Notifications).await?;
     let path = PathBuf::from(env::var_os("OAUTH_KEY_PATH").unwrap_or_else(|| ".oauth.key".into()))
         .with_file_name(".vapid.key");
     let subject =
@@ -39,9 +44,13 @@ pub async fn init(db: PgPool) -> Result<()> {
                 }
             }
             let sender = SENDER.get().expect("Web Push initialized");
-            let job = next(&db, sender, crate::rules::permitted, |request| {
-                sender.send(request)
-            });
+            let job = next(
+                &mut queue,
+                &db,
+                sender,
+                crate::rules::permitted,
+                |request| sender.send(request),
+            );
             match time::timeout(Duration::from_secs(30), job).await {
                 Ok(Ok(true)) => continue,
                 Ok(Ok(false)) => (),
@@ -105,8 +114,7 @@ pub async fn enqueue(
     payload: &Value,
 ) -> Result<()> {
     sqlx::query(
-        "WITH inserted AS (
-        INSERT INTO notification_deliveries(installation_id,rule_id,dedup,binding,payload,actor,enrollment,event_seq)
+        "INSERT INTO notification_deliveries(installation_id,rule_id,dedup,binding,payload,actor,enrollment,event_seq)
         SELECT installation_id,r.id,sha256(convert_to($3,'UTF8')),
             sha256(convert_to(r.updated_at::text,'UTF8')),$4,i.actor,s.revision,
             CASE WHEN r.connection_id='artifacts' THEN $6::bigint END
@@ -114,8 +122,7 @@ pub async fn enqueue(
         JOIN installations i ON i.id=r.installation_id
         WHERE installation_id=$1 AND r.id=$2 AND r.updated_at::text=$5 AND r.paused IS NULL
             AND i.paired AND i.expires_at>now() AND i.actor NOT IN ('','public')
-        ON CONFLICT DO NOTHING RETURNING id
-    ) SELECT pgmq.send('notifications',jsonb_build_object('id',id)) FROM inserted",
+        ON CONFLICT DO NOTHING",
     )
     .bind(installation)
     .bind(rule)
@@ -241,17 +248,13 @@ pub async fn claim(
 }
 
 async fn next<F: Future<Output = Option<u16>>>(
+    queue: &mut Queue,
     db: &PgPool,
     sender: &Sender,
     permitted: impl AsyncFn(&PgPool, Uuid, &str) -> Result<bool>,
     send: impl FnOnce(reqwest::Request) -> F,
 ) -> Result<bool> {
-    let Some((msg, id)) = sqlx::query_as::<_, (i64, Uuid)>(
-        "SELECT msg_id,(message->>'id')::uuid FROM pgmq.read('notifications',60,1)",
-    )
-    .fetch_optional(db)
-    .await?
-    else {
+    let Some((message, id)) = queue.pull(db).await? else {
         return Ok(false);
     };
     let job = sqlx::query_as::<
@@ -267,9 +270,10 @@ async fn next<F: Future<Output = Option<u16>>>(
             Option<i64>,
         ),
     >(
-        "UPDATE notification_deliveries d SET attempts=attempts+1
+        "UPDATE notification_deliveries d SET attempts=attempts+1,
+         available_at=now()+interval '60 seconds',dispatch_at=now()+interval '60 seconds'
          FROM installations i LEFT JOIN push_subscriptions s ON s.installation_id=i.id
-         WHERE d.id=$1 AND d.status='queued' AND i.id=d.installation_id
+         WHERE d.id=$1 AND d.status='queued' AND i.id=d.installation_id AND d.available_at<=now()
          RETURNING d.installation_id,d.rule_id,d.attempts,s.revision,s.subscription,
          coalesce(i.paired AND i.expires_at>now() AND d.actor=i.actor AND d.enrollment=s.revision
             AND i.actor NOT IN ('','public'),false),coalesce(i.actor,''),d.event_seq",
@@ -277,79 +281,78 @@ async fn next<F: Future<Output = Option<u16>>>(
     .bind(id)
     .fetch_optional(db)
     .await?;
-    let mut revision = None;
-    let result = if let Some((installation, rule, attempt, rev, sub, current, actor, seq)) = job {
-        revision = rev;
-        if attempt > 5 {
-            Outcome::Done("failed")
-        } else if !current
-            || !authorized(db, installation, &actor, rule.as_deref(), seq, permitted).await?
-        {
-            Outcome::Done("cancelled")
-        } else if let Some(subscription) = sub.and_then(|v| Subscription::parse(&v).ok()) {
-            let payload = reference(id);
-            match sender.request(&subscription, payload.to_string().as_bytes()) {
-                Ok(request) => {
-                    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM notification_deliveries d
+    let Some((installation, rule, attempt, rev, sub, current, actor, seq)) = job else {
+        queue::ack(message).await?;
+        return Ok(true);
+    };
+    let result = if attempt > 5 {
+        Outcome::Done("failed")
+    } else if !current
+        || !authorized(db, installation, &actor, rule.as_deref(), seq, permitted).await?
+    {
+        Outcome::Done("cancelled")
+    } else if let Some(subscription) = sub.and_then(|v| Subscription::parse(&v).ok()) {
+        let payload = reference(id);
+        match sender.request(&subscription, payload.to_string().as_bytes()) {
+            Ok(request) => {
+                let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM notification_deliveries d
                         JOIN installations i ON i.id=d.installation_id
                         JOIN push_subscriptions s ON s.installation_id=d.installation_id
                         WHERE d.id=$1 AND d.status='queued' AND i.actor=d.actor AND i.paired AND i.expires_at>now()
                         AND s.revision=d.enrollment AND s.revision=$2 AND i.owner_id=$3
+                        AND d.attempts=$4 AND d.available_at>clock_timestamp() AND d.claimed_at IS NULL
                         AND (d.rule_id IS NULL OR EXISTS(SELECT FROM notification_rules r
                             WHERE r.installation_id=i.id AND r.id=d.rule_id AND r.paused IS NULL
                             AND (r.connection_id<>'artifacts' OR d.event_seq IS NOT NULL)
                             AND d.binding=sha256(convert_to(r.updated_at::text,'UTF8')))))")
-                        .bind(id).bind(rev).bind(OWNER).fetch_one(db).await?;
-                    if valid {
-                        outcome(send(request).await, attempt)
-                    } else {
-                        Outcome::Done("cancelled")
-                    }
+                        .bind(id).bind(rev).bind(OWNER).bind(attempt).fetch_one(db).await?;
+                if valid {
+                    outcome(send(request).await, attempt)
+                } else {
+                    Outcome::Done("cancelled")
                 }
-                Err(_) => Outcome::Done("failed"),
             }
-        } else {
-            Outcome::Done("stale")
+            Err(_) => Outcome::Done("failed"),
         }
     } else {
-        // Cascading deletes can leave a queue message without a delivery.
-        Outcome::Done("cancelled")
+        Outcome::Done("stale")
     };
     let mut tx = db.begin().await?;
     match result {
         Outcome::Retry(delay) => {
-            sqlx::query("SELECT pgmq.set_vt('notifications',$1::bigint,$2::integer)")
-                .bind(msg)
+            sqlx::query("UPDATE notification_deliveries SET available_at=now()+make_interval(secs=>$2::int),
+                dispatch_at=now()+make_interval(secs=>$2::int)
+                WHERE id=$1 AND status='queued' AND attempts=$3 AND available_at>clock_timestamp()")
+                .bind(id)
                 .bind(delay)
+                .bind(attempt)
                 .execute(&mut *tx)
                 .await?;
         }
         Outcome::Done(status) => {
-            if status == "stale" {
+            let changed=sqlx::query(
+                "UPDATE notification_deliveries SET status=$2,payload=CASE WHEN $2='sent' THEN payload END,finished_at=now()
+                WHERE id=$1 AND status='queued' AND attempts=$3 AND available_at>clock_timestamp()",
+            )
+            .bind(id)
+            .bind(status)
+            .bind(attempt)
+            .execute(&mut *tx)
+            .await?;
+            if status == "stale" && changed.rows_affected() == 1 {
                 sqlx::query(
                     "DELETE FROM push_subscriptions WHERE revision=$1 AND installation_id=
                     (SELECT installation_id FROM notification_deliveries WHERE id=$2)",
                 )
-                .bind(revision)
+                .bind(rev)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
             }
-            sqlx::query(
-                "UPDATE notification_deliveries SET status=$2,payload=CASE WHEN $2='sent' THEN payload END,finished_at=now()
-                WHERE id=$1 AND status='queued'",
-            )
-            .bind(id)
-            .bind(status)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("SELECT pgmq.delete('notifications',$1::bigint)")
-                .bind(msg)
-                .execute(&mut *tx)
-                .await?;
         }
     }
     tx.commit().await?;
+    queue::ack(message).await?;
     Ok(true)
 }
 

@@ -3,6 +3,11 @@ x-s3: &s3
   AWS_SECRET_ACCESS_KEY: "1234567890123456789012345678901234567890123456789012345678901234"
 
 services:
+  nats:
+    image: nats:2-alpine
+    command: ["-js", "-sd", "/data"]
+    volumes:
+      - jetstream:/data
   postgres:
     build:
       context: .
@@ -54,9 +59,11 @@ services:
       <<: &environment
         <<: *s3
         DATABASE_URL: postgres://artifacts:artifacts@postgres/artifacts
+        NATS_URL: nats://nats:4222
         AWS_ENDPOINT: http://garage:3900
       ARTIFACTS_ORIGIN: ${ARTIFACTS_ORIGIN:-http://localhost:${ARTIFACTS_PORT:-8080}}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
+      PLATFORM_ADMIN_SUBJECT: ${PLATFORM_ADMIN_SUBJECT:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       ARTIFACTS_LEGACY_SUBJECT: ${ARTIFACTS_LEGACY_SUBJECT:-}
@@ -64,6 +71,8 @@ services:
       OAUTH_KEY_PATH: /var/lib/artifacts/oauth.key
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.invalid}
     depends_on: &dependencies
+      nats:
+        condition: service_started
       postgres:
         condition: service_healthy
       garage-init:
@@ -83,6 +92,7 @@ services:
     pids_limit: 128
 
 volumes:
+  jetstream:
   oauth-key:
   postgres:
   garage:

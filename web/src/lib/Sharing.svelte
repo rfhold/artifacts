@@ -154,12 +154,13 @@
 </dialog>
 
 <style>
-  dialog { width: min(94vw, 660px); padding: 0; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius) }
+  dialog { width: min(94vw, 660px); padding: 0; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--panel-radius) }
   dialog::backdrop { background: #0009 }
   form { gap: 14px; overflow-wrap: anywhere }
   div { display: flex; flex-wrap: wrap; gap: 10px; align-items: end }
   div :global(label:first-child) { flex: 1 1 200px; min-width: 0 }
-  select, textarea { display: block; width: 100%; margin-top: 6px; padding: 9px; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius) }
+  select, textarea { display: block; width: 100%; margin-top: 6px; padding: 9px; background: var(--plate); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius) }
+  textarea { font: .88em/1.6 var(--mono) }
   pre { white-space: pre-wrap }
   summary { cursor: pointer; color: var(--accent) }
   [role=alert] { color: var(--danger) }

@@ -227,12 +227,17 @@ async fn authorize(
     sqlx::query("DELETE FROM mcp_grants WHERE expires_at <= now()")
         .execute(&db)
         .await?;
+    let mut tx = db.begin().await?;
+    if !identity::lock_session(&mut tx, &user, identity::session_hash(&headers)).await? {
+        return Err(Error("access_denied"));
+    }
     sqlx::query("INSERT INTO mcp_grants
         (id,user_id,client_id,redirect_uri,resource,scopes,challenge,client_state,consent_hash,allow_refresh,expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()+interval '10 minutes')")
         .bind(Uuid::new_v4()).bind(&user).bind(&request.client_id).bind(&request.redirect_uri)
         .bind(&request.resource).bind(&requested).bind(request.code_challenge).bind(request.state)
-        .bind(hash(&nonce)).bind(client.allow_refresh()).execute(&db).await?;
+        .bind(hash(&nonce)).bind(client.allow_refresh()).execute(&mut *tx).await?;
+    tx.commit().await?;
     let duration = if client.allow_refresh() {
         "30 days"
     } else {

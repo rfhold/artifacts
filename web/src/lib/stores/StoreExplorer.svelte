@@ -90,7 +90,7 @@
     {#if store}
       <Sharing kind="store" id={store.id} disabled={busy || dirty} saved={() => location.reload()} />
     {/if}
-    <Button label="New store" icon={Plus} disabled={busy} onclick={() => select() && navigate('/stores/new')} />
+    <Button label="New store" variant={store ? 'secondary' : 'primary'} icon={Plus} disabled={busy} onclick={() => select() && navigate('/stores/new')} />
   {/if}
 </div>
 {#if error}<p role="alert">{error}</p>{/if}
@@ -192,8 +192,8 @@
   .actions h2 { font-size: 14px }
   form, section {
     background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--panel-radius);
   }
   form { max-width: 600px; margin: auto }
   fieldset { margin: 0; padding: 0; border: none }
@@ -214,8 +214,8 @@
     min-width: 0;
     padding: 8px;
     border-radius: var(--radius);
-    border: 1px solid var(--border);
-    background: var(--canvas);
+    border: 1px solid var(--line);
+    background: var(--plate);
   }
   .tree { max-height: 55vh; overflow: auto; padding: 5px }
   .collection { display: flex; align-items: center; gap: 10px; border: 0; border-radius: var(--radius); background: none; padding: 10px; width: 100%; overflow-wrap: anywhere; cursor: pointer }
@@ -227,6 +227,6 @@
     section { grid-template-columns: minmax(0, 1fr) }
     aside { border: none; border-bottom: 1px solid var(--border) }
     .tree { max-height: 28vh }
-    h1 { font-size: 21px }
+    h1 { flex-basis: 100% }
   }
 </style>

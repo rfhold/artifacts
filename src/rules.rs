@@ -354,12 +354,11 @@ pub(crate) async fn reconcile(db: &PgPool) -> anyhow::Result<()> {
     ), devices AS (
         SELECT installation_id,sha256(convert_to(jsonb_agg(jsonb_build_array(id,updated_at) ORDER BY id)::text,'UTF8')) AS digest
         FROM changed WHERE paused IS NOT NULL GROUP BY installation_id
-    ), queued AS (
+    )
         INSERT INTO notification_deliveries(installation_id,dedup,binding,actor,enrollment)
         SELECT i.id,d.digest,d.digest,i.actor,s.revision FROM devices d JOIN installations i ON i.id=d.installation_id
         JOIN push_subscriptions s USING(installation_id) WHERE i.paired AND i.expires_at>now()
-        ON CONFLICT DO NOTHING RETURNING id
-    ) SELECT pgmq.send('notifications',jsonb_build_object('id',id)) FROM queued")
+        ON CONFLICT DO NOTHING")
         .bind(Value::Array(changes)).execute(db).await?;
     Ok(())
 }

@@ -83,7 +83,7 @@ pub(super) async fn token(
         "SELECT g.id,redirect_uri,challenge,scopes,allow_refresh FROM mcp_grants g JOIN users u ON u.id=g.user_id
          WHERE client_id=$1 AND resource=$2 AND expires_at>now()
            AND (($3 AND refresh_hash=$4) OR (NOT $3 AND code_hash=$4))
-           AND u.issuer=$5 AND (u.id <> 'default' OR u.subject=$6) FOR UPDATE OF g",
+           AND NOT u.suspended AND u.issuer=$5 AND (u.id <> 'default' OR u.subject=$6) FOR UPDATE OF g",
     )
     .bind(&form.client_id)
     .bind(&audience)
@@ -186,7 +186,7 @@ pub async fn bearer(
     sqlx::query_as(
         "SELECT user_id,scopes FROM mcp_grants g JOIN users u ON u.id=g.user_id
          WHERE resource=$1 AND access_hash=$2 AND access_expires_at>now() AND expires_at>now()
-           AND u.issuer=$3 AND (u.id <> 'default' OR u.subject=$4)",
+           AND NOT u.suspended AND u.issuer=$3 AND (u.id <> 'default' OR u.subject=$4)",
     )
     .bind(resource())
     .bind(hash(value))

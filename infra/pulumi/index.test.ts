@@ -31,17 +31,25 @@ test("rejects an insecure issuer, issuer path, or ambiguous slug before provisio
 });
 
 test("only web gets browser credentials and the browser callback is distinct from MCP", async () => {
+  process.env.PULUMI_NATS_CREDENTIALS = `-----BEGIN NATS USER JWT-----
+fixture.jwt.test
+------END NATS USER JWT------
+-----BEGIN USER NKEY SEED-----
+SUFIXTURE
+------END USER NKEY SEED------`;
   const resources = new Map<string, pulumi.Inputs>();
   const image = `example.test/image@sha256:${"0".repeat(64)}`;
   pulumi.runtime.setAllConfig(Object.fromEntries(Object.entries({
-    hostname: "app.example.test", authentikBaseUrl: "https://id.test/", slug: "demo",
-    namespace: "demo", storageClass: "test", s3Endpoint: "https://bucket.test", protectData: "true",
+    hostname: "app.example.test", authentikBaseUrl: "https://id.test/", slug: "demo", platformAdminSubject: "fixture-admin",
+    namespace: "demo", storageClass: "test", s3Endpoint: "https://bucket.test", protectData: "true", builderOnly: "true",
     bucketStorageClass: "test", databaseStorageSize: "1Gi", image, workerImage: image, postgresImage: image,
   }).map(([key, value]) => [`artifacts:${key}`, value])));
   await pulumi.runtime.setMocks({
     newResource: ({ type, name, inputs }) => {
       resources.set(`${type}:${name}`, inputs);
       const state = { ...inputs };
+      if (type === "pulumi:index:Stash") state.output = inputs.input;
+      if (name === "artifacts-nats") state.metadata = { ...inputs.metadata, name: "fixture-nats" };
       if (name === "backup-settings") state.data = { BUCKET_NAME: "fixture" };
       if (name === "artifacts-oidc") state.metadata = { ...inputs.metadata, name: "fixture-oidc" };
       return { id: `${name}-id`, state };
@@ -57,6 +65,19 @@ test("only web gets browser credentials and the browser callback is distinct fro
   });
   const env = (name: string) => resources.get(`kubernetes:apps/v1:Deployment:${name}`)!.spec.template.spec.containers[0].env;
   const web = env("artifacts");
+  expect(resources.get("kubernetes:apps/v1:Deployment:artifacts")!.spec.replicas).toBe(0);
+  expect(resources.get("kubernetes:apps/v1:Deployment:artifacts-builder")!.spec.replicas).toBe(1);
+  const db = resources.get("kubernetes:postgresql.cnpg.io/v1:Cluster:artifacts-postgres")!.spec;
+  expect(db).toMatchObject({ postgresUID: 26, postgresGID: 102, backup: {
+    retentionPolicy: "30d", barmanObjectStore: { destinationPath: "s3://fixture/database" },
+  } });
+  for (const name of ["artifacts", "artifacts-builder"]) {
+    const pod = resources.get(`kubernetes:apps/v1:Deployment:${name}`)!.spec.template.spec;
+    expect(pod.volumes).toContainEqual({ name: "nats", secret: { secretName: "fixture-nats", defaultMode: 0o440 } });
+    expect(env(name)).toContainEqual({ name: "NATS_CREDENTIALS_FILE", value: "/etc/nats/nats.creds" });
+    expect(JSON.stringify(pod)).not.toContain("SUFIXTURE");
+  }
+  expect(web).toContainEqual({ name: "PLATFORM_ADMIN_SUBJECT", value: "fixture-admin" });
   expect(web).toEqual(expect.arrayContaining([
     { name: "ARTIFACTS_ORIGIN", value: "https://app.example.test" },
     { name: "OIDC_ISSUER", value: "https://id.test/application/o/demo-browser/" },
@@ -65,5 +86,5 @@ test("only web gets browser credentials and the browser callback is distinct fro
     { name: "OAUTH_CALLBACK_URL", value: "https://app.example.test/oauth/callback" },
   ]));
   expect(JSON.stringify(web)).not.toMatch(/fixture-secret|ARTIFACTS_LEGACY_SUBJECT/);
-  expect(JSON.stringify(env("artifacts-builder"))).not.toMatch(/fixture-secret|OIDC_|ARTIFACTS_/);
+  expect(JSON.stringify(env("artifacts-builder"))).not.toMatch(/fixture-secret|OIDC_|ARTIFACTS_|PLATFORM_ADMIN/);
 });

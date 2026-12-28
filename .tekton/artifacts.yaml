@@ -325,6 +325,10 @@ spec:
             value: 'false'
           - name: openbao-enabled
             value: 'false'
+          - name: nats-enabled
+            value: 'true'
+          - name: nats-repository
+            value: rfhold/artifacts
         workspaces:
           - name: source
             workspace: source

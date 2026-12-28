@@ -20,8 +20,6 @@
     margin: 0 auto 20px;
     color: var(--accent);
     background: var(--tint);
-    box-shadow: -6px 5px 0 -1px var(--surface), -6px 5px 0 var(--border);
-    transform: rotate(5deg);
   }
   p { margin-top: 6px }
 </style>

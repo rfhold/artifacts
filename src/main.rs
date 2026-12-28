@@ -24,6 +24,7 @@ mod mcp;
 mod oauth;
 mod push;
 mod pwa;
+mod queue;
 mod remote;
 mod remote_events;
 mod rules;

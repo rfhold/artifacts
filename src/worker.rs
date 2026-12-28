@@ -1,4 +1,7 @@
-use crate::{LIMIT, OWNER, builds, graph};
+use crate::{
+    LIMIT, OWNER, builds, graph,
+    queue::{self, Kind, Queue},
+};
 use anyhow::{Result, ensure};
 use object_store::ObjectStore;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -12,10 +15,12 @@ use std::{
 use tokio::{fs, io::AsyncReadExt, process::Command, time};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
 struct Job {
     db: PgPool,
     blobs: Arc<dyn ObjectStore>,
-    msg: i64,
     id: Uuid,
     actor: String,
     artifact: Uuid,
@@ -25,8 +30,9 @@ struct Job {
 }
 
 pub async fn run(db: PgPool, blobs: Arc<dyn ObjectStore>) -> Result<()> {
+    let mut queue = Queue::open(Kind::Builds).await?;
     loop {
-        match next(&db, &blobs).await {
+        match next(&db, &blobs, &mut queue).await {
             Ok(true) => continue,
             Ok(false) => (),
             Err(e) => eprintln!("builder: {e:#}"),
@@ -35,51 +41,46 @@ pub async fn run(db: PgPool, blobs: Arc<dyn ObjectStore>) -> Result<()> {
     }
 }
 
-async fn ack(tx: &mut Transaction<'_, Postgres>, msg: i64) -> Result<()> {
-    sqlx::query("SELECT pgmq.delete('builds',$1::bigint)")
-        .bind(msg)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
-async fn next(db: &PgPool, blobs: &Arc<dyn ObjectStore>) -> Result<bool> {
-    let mut tx = db.begin().await?;
-    let Some((msg, id, actor)) = sqlx::query_as::<_, (i64, Uuid, String)>(
-        "SELECT msg_id,(message->>'build_id')::uuid,coalesce(message->>'actor','')
-         FROM pgmq.read('builds',60,1)",
+async fn claim(db: &PgPool, blobs: &Arc<dyn ObjectStore>, id: Uuid) -> Result<Option<Job>> {
+    let row = sqlx::query_as::<_, (Uuid, i32, String, i32, String)>(
+        "UPDATE builds SET status='running',attempt=attempt+1,started_at=now(),error='',
+        available_at=now()+interval '60 seconds',dispatch_at=now()+interval '60 seconds'
+        WHERE id=$1 AND status IN ('queued','running') AND available_at<=now() AND actor IS NOT NULL
+        RETURNING artifact_id,version,digest,attempt,actor",
     )
-    .fetch_optional(&mut *tx)
-    .await?
-    else {
-        tx.commit().await?;
-        return Ok(false);
-    };
-    let claim=sqlx::query_as::<_,(Uuid,i32,String,i32)>("UPDATE builds SET status='running',attempt=attempt+1,started_at=now(),error=''
-        WHERE id=$1 AND status IN ('queued','running') RETURNING artifact_id,version,digest,attempt")
-        .bind(id).fetch_optional(&mut *tx).await?;
-    let Some((artifact, version, digest, attempt)) = claim else {
-        ack(&mut tx, msg).await?;
-        tx.commit().await?;
-        return Ok(true);
-    };
-    tx.commit().await?;
-    let job = Job {
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(artifact, version, digest, attempt, actor)| Job {
         db: db.clone(),
         blobs: blobs.clone(),
-        msg,
         id,
         actor,
         artifact,
         version,
         digest,
         attempt,
+    }))
+}
+
+async fn next(db: &PgPool, blobs: &Arc<dyn ObjectStore>, queue: &mut Queue) -> Result<bool> {
+    let Some((message, id)) = queue.pull(db).await? else {
+        return Ok(false);
+    };
+    let Some(job) = claim(db, blobs, id).await? else {
+        queue::ack(message).await?;
+        return Ok(true);
     };
     let result = tokio::select! {
         r=time::timeout(Duration::from_secs(120),job.build())=>r.unwrap_or_else(|_|Err(anyhow::anyhow!("Build timed out"))),
-        r=job.heartbeat()=>return r.map(|_|true),
+        r=job.heartbeat()=>{
+            r?;
+            queue::ack(message).await?;
+            return Ok(true);
+        },
     };
     job.finish(result).await?;
+    queue::ack(message).await?;
     Ok(true)
 }
 
@@ -87,9 +88,10 @@ impl Job {
     async fn heartbeat(&self) -> Result<()> {
         loop {
             time::sleep(Duration::from_secs(2)).await;
-            let updated=sqlx::query("SELECT pgmq.set_vt('builds',$1::bigint,60) FROM builds WHERE id=$2 AND attempt=$3 AND status='running'")
-                .bind(self.msg).bind(self.id).bind(self.attempt).fetch_optional(&self.db).await?;
-            if updated.is_none() {
+            let updated=sqlx::query("UPDATE builds SET available_at=now()+interval '60 seconds',dispatch_at=now()+interval '60 seconds'
+                WHERE id=$1 AND attempt=$2 AND status='running' AND available_at>clock_timestamp()")
+                .bind(self.id).bind(self.attempt).execute(&self.db).await?;
+            if updated.rows_affected() == 0 {
                 return Ok(());
             }
         }
@@ -108,7 +110,7 @@ impl Job {
         let mut tx = self.db.begin().await?;
         if matches!(result, Ok(Some(_))) {
             let running = sqlx::query(
-                "SELECT id FROM builds WHERE id=$1 AND attempt=$2 AND status='running' FOR UPDATE",
+                "SELECT id FROM builds WHERE id=$1 AND attempt=$2 AND status='running' AND available_at>clock_timestamp() FOR UPDATE",
             )
             .bind(self.id)
             .bind(self.attempt)
@@ -136,8 +138,9 @@ impl Job {
                 (if retry { "queued" } else { "failed" }, None, e.to_string())
             }
         };
-        let changed=sqlx::query("UPDATE builds SET status=$3,output=$4,error=$5,finished_at=CASE WHEN $3='queued' THEN NULL ELSE now() END
-            WHERE id=$1 AND attempt=$2 AND status='running'")
+        let changed=sqlx::query("UPDATE builds SET status=$3,output=$4,error=$5,finished_at=CASE WHEN $3='queued' THEN NULL ELSE now() END,
+            available_at=now()+interval '5 seconds',dispatch_at=now()+interval '5 seconds'
+            WHERE id=$1 AND attempt=$2 AND status='running' AND available_at>clock_timestamp()")
             .bind(self.id).bind(self.attempt).bind(status).bind(output).bind(&error).execute(&mut *tx).await?;
         if changed.rows_affected() == 0 {
             return Ok(());
@@ -150,21 +153,13 @@ impl Job {
         .bind(format!("{status} {error}\n"))
         .execute(&mut *tx)
         .await?;
-        if status == "queued" {
-            sqlx::query("SELECT pgmq.set_vt('builds',$1::bigint,5)")
-                .bind(self.msg)
+        if status == "succeeded" {
+            builds::activate(&mut tx, self.id, &self.actor).await?;
+        } else if status == "failed" {
+            sqlx::query("UPDATE promotions SET pending=NULL WHERE pending=$1")
+                .bind(self.id)
                 .execute(&mut *tx)
                 .await?;
-        } else {
-            if status == "succeeded" {
-                builds::activate(&mut tx, self.id, &self.actor).await?;
-            } else {
-                sqlx::query("UPDATE promotions SET pending=NULL WHERE pending=$1")
-                    .bind(self.id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            ack(&mut tx, self.msg).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -173,7 +168,7 @@ impl Job {
     async fn log(&self, stream: &str, content: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO build_logs(build_id,attempt,stream,content)
-            SELECT id,attempt,$3,$4 FROM builds WHERE id=$1 AND attempt=$2 AND status='running'",
+            SELECT id,attempt,$3,$4 FROM builds WHERE id=$1 AND attempt=$2 AND status='running' AND available_at>clock_timestamp()",
         )
         .bind(self.id)
         .bind(self.attempt)

@@ -18,5 +18,5 @@
 {/if}
 
 <style>
-  textarea { display: block; width: 100%; padding: 9px; margin-top: 6px; background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; resize: vertical }
+  textarea { display: block; width: 100%; padding: 9px; margin-top: 6px; background: var(--plate); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); font: inherit; resize: vertical }
 </style>

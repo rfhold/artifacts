@@ -247,9 +247,15 @@ impl ServerHandler for Artifacts {
                 let mut stream = crate::events::stream(&self.storage, params)
                     .await
                     .map_err(error)?;
+                let mut check = tokio::time::interval(Duration::from_secs(15));
+                check.tick().await;
                 loop {
                     let item = tokio::select! {
                         _ = context.ct.cancelled() => break,
+                        _ = check.tick() => {
+                            agent.recheck(&self.storage, &context).await?;
+                            continue;
+                        }
                         item = stream.next() => item,
                     };
                     let Some(item) = item else { break };

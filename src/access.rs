@@ -1,12 +1,14 @@
 use crate::{OWNER, identity, internal, launch, rpc::*};
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, Request, State},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
     routing::get,
 };
+use http_body_util::{BodyExt, StreamBody};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tonic::Status;
@@ -71,7 +73,48 @@ pub async fn guard(State(db): State<PgPool>, req: Request, next: Next) -> Respon
     let Some(hash) = identity::session_hash(headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    SESSION.scope(hash, as_actor(id, next.run(req))).await
+    let streaming = matches!(
+        req.uri().path(),
+        "/artifacts.v1.BuildService/WatchBuild"
+            | "/artifacts.v1.BridgeService/Watch"
+            | "/artifacts.v1.BridgeService/Listen"
+            | "/artifacts.v1.BridgeService/StreamEvents"
+    );
+    let response = SESSION
+        .scope(hash.clone(), as_actor(id.clone(), next.run(req)))
+        .await;
+    if streaming {
+        response.map(|body| live_body(db, id, hash, body))
+    } else {
+        response
+    }
+}
+
+fn live_body(db: PgPool, id: String, hash: Vec<u8>, mut body: Body) -> Body {
+    Body::new(StreamBody::new(async_stream::stream! {
+        let mut check = tokio::time::interval(std::time::Duration::from_secs(15));
+        check.tick().await;
+        loop {
+            let next = tokio::select! {
+                _ = check.tick() => None,
+                item = body.frame() => match item {
+                    None => break,
+                    Some(frame) => Some(frame),
+                },
+            };
+            let active = sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT FROM browser_sessions WHERE user_id=$1
+                 AND token_hash=$2 AND expires_at>now())",
+            ).bind(&id).bind(&hash).fetch_one(&db).await.unwrap_or(false);
+            if !active {
+                yield Err(axum::Error::new(Status::unauthenticated("Session expired")));
+                break;
+            }
+            if let Some(frame) = next {
+                yield frame;
+            }
+        }
+    }))
 }
 
 pub async fn agent(State(db): State<PgPool>, req: Request, next: Next) -> Response {

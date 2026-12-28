@@ -1,3 +1,4 @@
+mod admin;
 mod oidc;
 
 use anyhow::{Result, ensure};
@@ -38,6 +39,8 @@ pub fn routes(db: PgPool) -> Router {
         .route("/auth/callback", get(callback))
         .route("/auth/me", get(me).post(rename))
         .route("/auth/logout", post(logout))
+        .route("/api/admin/users", get(admin::list))
+        .route("/api/admin/users/{id}", post(admin::change))
         .layer(middleware::from_fn(guard))
         .with_state(db)
 }
@@ -156,7 +159,7 @@ async fn profile(db: &PgPool, headers: &HeaderMap) -> Result<Option<Profile>> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT u.id, u.name FROM browser_sessions s JOIN users u ON u.id=s.user_id
          WHERE s.token_hash=$1 AND s.origin=$2 AND s.expires_at>now()
-           AND u.issuer=$3 AND (u.id <> 'default' OR u.subject=$4)",
+           AND NOT u.suspended AND u.issuer=$3 AND (u.id <> 'default' OR u.subject=$4)",
     )
     .bind(hash)
     .bind(origin())
@@ -169,6 +172,23 @@ async fn profile(db: &PgPool, headers: &HeaderMap) -> Result<Option<Profile>> {
 
 pub async fn user(db: &PgPool, headers: &HeaderMap) -> Result<Option<String>> {
     Ok(profile(db, headers).await?.map(|p| p.id))
+}
+
+// A revocation waits for in-flight credential issuance, then removes its result.
+pub async fn lock_session(
+    db: &mut sqlx::PgConnection,
+    user: &str,
+    hash: Option<Vec<u8>>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM browser_sessions WHERE user_id=$1 AND token_hash=$2
+         AND origin=$3 AND expires_at>clock_timestamp() FOR SHARE)",
+    )
+    .bind(user)
+    .bind(hash)
+    .bind(origin())
+    .fetch_one(db)
+    .await
 }
 
 #[derive(Deserialize)]
@@ -234,9 +254,9 @@ async fn callback(
 async fn finish(db: &PgPool, headers: &HeaderMap, args: Callback) -> Result<Response> {
     ensure!(!args.code.is_empty() && args.state.len() == 43);
     let browser = cookie_hash(headers, LOGIN).ok_or_else(|| anyhow::anyhow!("missing login"))?;
-    let (nonce, verifier, path): (String,String,String) = sqlx::query_as(
+    let (nonce, verifier, path, started): (String,String,String,String) = sqlx::query_as(
         "DELETE FROM oidc_logins WHERE state_hash=$1 AND browser_hash=$2 AND origin=$3
-         AND issuer=$4 AND client_id=$5 AND expires_at>now() RETURNING nonce, verifier, return_path"
+         AND issuer=$4 AND client_id=$5 AND expires_at>now() RETURNING nonce, verifier, return_path, started_at::text"
     )
     .bind(digest(&args.state)).bind(browser).bind(origin())
     .bind(env::var("OIDC_ISSUER")?).bind(env::var("OIDC_CLIENT_ID")?).fetch_one(db).await?;
@@ -244,27 +264,9 @@ async fn finish(db: &PgPool, headers: &HeaderMap, args: Callback) -> Result<Resp
     ensure!(local(&path) && args.iss.is_none_or(|iss| iss == provider.issuer));
     let claims = provider.exchange(&args.code, &verifier, &nonce).await?;
     let name = claims.name.as_deref().and_then(label).unwrap_or("User");
-    let legacy = legacy_subject().as_ref() == Some(&claims.sub);
-    let proposed = if legacy {
-        "default".into()
-    } else {
-        Uuid::new_v4().to_string()
-    };
     let token = random()?;
     let mut tx = db.begin().await?;
-    // Never silently reassign an existing identity when the operator changes the map.
-    let id: String = sqlx::query_scalar(
-        "INSERT INTO users (id,issuer,subject,name) VALUES ($1,$2,$3,$4)
-         ON CONFLICT (issuer,subject) DO UPDATE SET subject=excluded.subject
-         WHERE (users.id='default')=$5 RETURNING id",
-    )
-    .bind(proposed)
-    .bind(provider.issuer)
-    .bind(claims.sub)
-    .bind(name)
-    .bind(legacy)
-    .fetch_one(&mut *tx)
-    .await?;
+    let id = enroll(&mut tx, &provider.issuer, &claims.sub, name, &started).await?;
     crate::consent::logout(&mut tx, session_hash(headers)).await?;
     sqlx::query("DELETE FROM browser_sessions WHERE token_hash=$1")
         .bind(cookie_hash(headers, SESSION))
@@ -285,6 +287,46 @@ async fn finish(db: &PgPool, headers: &HeaderMap, args: Callback) -> Result<Resp
     cookie(&mut response, LOGIN, "", 0);
     cookie(&mut response, SESSION, &token, SESSION_SECONDS);
     Ok(response)
+}
+
+async fn enroll(
+    tx: &mut sqlx::PgConnection,
+    issuer: &str,
+    subject: &str,
+    name: &str,
+    started: &str,
+) -> Result<String> {
+    ensure!(issuer == env::var("OIDC_ISSUER")?);
+    let legacy = legacy_subject().as_deref() == Some(subject);
+    let proposed = if legacy {
+        "default".into()
+    } else {
+        Uuid::new_v4().to_string()
+    };
+    let bootstrap = env::var("PLATFORM_ADMIN_SUBJECT")
+        .is_ok_and(|configured| !configured.is_empty() && configured == subject);
+    if bootstrap {
+        admin::lock(tx).await?;
+    }
+    // Never silently reassign an existing identity when the operator changes the map.
+    let id: String = sqlx::query_scalar(
+        "INSERT INTO users (id,issuer,subject,name) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (issuer,subject) DO UPDATE SET subject=excluded.subject
+         WHERE (users.id='default')=$5 AND NOT users.suspended
+           AND (users.revoked_at IS NULL OR users.revoked_at<$6::text::timestamptz) RETURNING id",
+    )
+    .bind(proposed)
+    .bind(issuer)
+    .bind(subject)
+    .bind(name)
+    .bind(legacy)
+    .bind(started)
+    .fetch_one(&mut *tx)
+    .await?;
+    if bootstrap {
+        admin::bootstrap(tx, &id, issuer).await?;
+    }
+    Ok(id)
 }
 
 async fn logout(State(db): State<PgPool>, headers: HeaderMap) -> Result<Response, StatusCode> {

@@ -119,6 +119,6 @@
   fieldset { display: grid; gap: 10px; min-width: 0; margin: 0 }
   small { color: var(--muted) }
   code, label { overflow-wrap: anywhere }
-  textarea { font-family: monospace; resize: vertical }
-  select, textarea { min-width: 0; max-width: 100%; color: var(--ink); background: var(--surface); padding: 9px; border: 1px solid var(--border); border-radius: var(--radius) }
+  textarea { font-family: var(--mono); resize: vertical }
+  select, textarea { min-width: 0; max-width: 100%; color: var(--ink); background: var(--plate); padding: 9px; border: 1px solid var(--line); border-radius: var(--radius) }
 </style>

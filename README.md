@@ -13,13 +13,17 @@ Configure an Authentik confidential OIDC client with the exact redirect
 browser and the web container. Set `ARTIFACTS_ORIGIN` to the canonical
 configuration origin if you change it. Use HTTPS outside loopback.
 
+Before upgrading an existing PGMQ installation, drain the old queues with
+the previous release and stop its processes. Migration 0020 blocks while
+legacy build messages or unfinished builds remain. See [cutover](infra/rollout.md).
+
 ```sh
 docker compose up -d --build
 ```
 
 Open [localhost:8080](http://localhost:8080). The Rust service serves the SPA and
 gRPC-Web. Compose bootstraps a single Garage node, key and `artifacts` bucket
-and starts PostgreSQL 18 with PGMQ and a separate builder. Both HTTP listeners
+and starts PostgreSQL 18, NATS with JetStream and a separate builder. Both HTTP listeners
 bind to loopback on the host: `ARTIFACTS_PORT` (8080) for configuration and
 `ARTIFACTS_RUNTIME_PORT` (8081) for built artifacts. Credentials in Compose are for local development.
 `docker compose down` keeps the database and object volumes.
@@ -111,6 +115,31 @@ authentication mode or scopes, or deleting the server, also clears them.
 The web service encrypts OAuth secrets in Postgres with a generated AES-256 key.
 Preserve the `oauth-key` volume alongside the database. A standalone server uses
 `OAUTH_KEY_PATH` (default `.oauth.key`). Anyone signed in can add a server.
+
+## Platform accounts
+
+Authentik handles enrollment. To bootstrap the first administrator, set
+`PLATFORM_ADMIN_SUBJECT` (Pulumi `artifacts:platformAdminSubject`) to the
+verified `sub` for this OIDC client and issuer. Sign in again and confirm
+**Users** opens at `/users`, then remove the bootstrap setting. A display
+name or email cannot substitute for the subject.
+
+Platform administrators can search accounts, promote or demote users,
+suspend or reactivate them, and revoke access. Resource roles and ownership
+remain separate. Suspension and revocation clear browser sessions, MCP
+grants, app approvals, pending handoffs, launches, linked OAuth credentials
+and device installations with their notifications. They also cancel queued
+and running builds and their pending promotions. Private records, ACLs
+and ownership remain intact. Revoked users can sign in again immediately;
+suspended users must first be reactivated. Reactivation preserves the
+previous role and requires fresh sign-in, approvals and device pairing.
+
+`GET /api/admin/users` returns `{me,users}` for platform administrators.
+POST `{action,revision}` to `/api/admin/users/{id}` from the configuration
+origin. Actions are `promote`, `demote`, `suspend`, `reactivate` and `revoke`.
+Refresh on HTTP 409: stale revisions and removing the last active admin
+are rejected. `account_audit` records the actor, target, action, revision
+and time of each successful change.
 
 ## Sharing and access
 
@@ -207,9 +236,9 @@ public `Host` (including any nondefault port) when forwarding to the **runtime**
 listener. Route the configuration domain separately to 8080. Registering an
 origin does not provision certificates or DNS.
 
-Saving a version does not enqueue work. Build requests and queue messages
-commit together in PostgreSQL. Workers claim PGMQ messages with renewable
-visibility, retry infrastructure failures up to three attempts, and run one
+Saving a version does not enqueue work. PostgreSQL stores the build request
+and its dispatch intent together. JetStream delivers job IDs. Workers renew
+leases, retry infrastructure failures up to three attempts, and run one
 compiler at a time. Scale with `docker compose up -d --scale builder=2`.
 The compiler runs as an unprivileged process with cleared environment, blocked
 socket creation, a temporary workspace and fixed shell dependencies. Limits:
@@ -649,7 +678,7 @@ the corresponding delivery records are retained.
 Set `VAPID_SUBJECT` to an operator `mailto:` or HTTPS contact and preserve
 the `oauth-key` volume, which holds `.vapid.key` alongside the OAuth key.
 The web process encrypts Web Push messages for Google, Mozilla, Apple or
-Windows push services. PGMQ retries transient failures up to five total
+Windows push services. The sender retries transient failures up to five total
 attempts. Delivery IDs are retained for 30 days; interrupted sends can repeat.
 Expired endpoints require a fresh opt-in. Browser and OS policies determine
 when notifications appear.
@@ -658,9 +687,12 @@ when notifications appear.
 
 Pushes to `main` and incoming runs use [Tekton](.tekton/artifacts.yaml)
 to build amd64 and arm64 images for the web server, isolated builder and
-CloudNativePG 18 with PGMQ. The shared manifest tasks pass three digests
+CloudNativePG 18 with Barman and the legacy PGMQ extension. The shared manifest tasks pass three digests
 to `service-pulumi-up-v1` for the existing `artifacts` project, `prod` stack.
 There is no preview stack or test stage. Run checks locally before pushing.
+Follow the [database recovery and queue cutover runbook](infra/rollout.md)
+before deploying this upgrade. Run `bash infra/check-restore.sh` to test a
+base backup and point-in-time recovery against disposable local Garage storage.
 
 The [Pulumi program](infra/pulumi/index.ts) uses the Pantheon `ingress/default-gateway`.
 Point both DNS names at that gateway and attach certificates covering:

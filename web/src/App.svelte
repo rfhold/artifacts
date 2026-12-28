@@ -39,13 +39,16 @@
   <div hidden={failed}><Configuration {profile} refresh={check} /></div>
 {:else if profile === null && !failed}
   <main>
-    <img src="/favicon.svg" width="40" alt="" />
-    <h1>Configuration</h1>
+    <h1>ARTIFACTS</h1>
+    <div class="leader"></div>
     <a href={`/auth/login?next=${encodeURIComponent(next)}`}>Sign in with Authentik</a>
   </main>
 {/if}
 
 <style>
-  main { margin: 20vh auto; display: grid; justify-items: center; gap: 20px }
+  main { width: min(90%, 380px); margin: 20vh auto; display: grid; justify-items: center; gap: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--panel-radius); padding: 36px 18px }
+  .leader { width: 96px }
   a, button { padding: 10px 18px; border: none; border-radius: var(--radius); background: var(--accent); color: var(--on-accent); cursor: pointer }
+  a { text-decoration: none }
+  a:hover, button:hover { background: white }
 </style>

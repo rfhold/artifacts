@@ -1,31 +1,57 @@
-@import '@fontsource-variable/inter/index.css';
+@font-face { font-family: Dots; src: url('/fonts/Dots.ttf'); font-display: swap }
+@font-face { font-family: 'Noto Sans'; src: url('/fonts/NotoSans-Regular.ttf'); font-display: swap }
+@font-face { font-family: 'Noto Sans'; src: url('/fonts/NotoSans-Medium.ttf'); font-weight: 500; font-display: swap }
+@font-face { font-family: 'Noto Sans Mono'; src: url('/fonts/NotoSansMono-Regular.ttf'); font-display: swap }
 
 :root {
   color-scheme: dark;
-  --canvas: light-dark(#f8f9fb, #111216);
-  --surface: light-dark(#fff, #191a20);
-  --ink: light-dark(#191b24, #f5f5fa);
-  --muted: light-dark(#626779, #adb0c2);
-  --border: light-dark(#dfe1e9, #343641);
-  --accent: light-dark(#593bdd, #b4a6ff);
-  --on-accent: light-dark(white, #201452);
-  --tint: light-dark(#f0edff, #302850);
-  --danger: light-dark(#b42433, #ff909b);
-  --radius: 8px;
+  --canvas: #000;
+  --surface: #09090b;
+  --plate: #111114;
+  --tint: #17181b;
+  --ink: #f1f3f7;
+  --text: #c4c7cd;
+  --muted: #9599a2;
+  --border: #1c1d20;
+  --line: #ffffff21;
+  --accent: #faf5eb;
+  --on-accent: #000;
+  --system: #b3c7e6;
+  --danger: #ff7a69;
+  --radius: 10px;
+  --panel-radius: 16px;
   --gap: 16px;
-  font: 14px/1.5 'Inter Variable', sans-serif;
+  --dots: Dots, 'Noto Sans', sans-serif;
+  --mono: 'Noto Sans Mono', monospace;
+  --target: 36px;
+  font: .9375rem/1.55 'Noto Sans', system-ui, sans-serif;
+  accent-color: var(--accent);
   color: var(--ink);
   background: var(--canvas);
 }
 
 * { box-sizing: border-box }
 body, h1, h2, p { margin: 0 }
-h1 { font-size: 26px; letter-spacing: -.04em; font-weight: 650 }
-h2 { font-size: 17px; letter-spacing: -.02em }
-p { color: var(--muted) }
-a { color: inherit; text-decoration: none }
-button, input, select { font: inherit; color: inherit }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+h1, dialog h2 { font: clamp(1.67em, 5vw, 2em)/1.25 var(--dots); color: var(--accent); overflow-wrap: anywhere }
+.heading h1, dialog h2 { flex: 1; display: flex; align-items: center; gap: var(--gap) }
+.heading h1::after, dialog h2::after, .leader {
+  content: ''; flex: 1; min-width: 12px; height: 5px;
+  background: radial-gradient(circle, #777 1px, transparent 1.3px) 0 center / 6px 5px;
+}
+h2 { font-size: 1.13em }
+h2, strong { font-weight: 500 }
+main, fieldset, label { min-width: 0; overflow-wrap: anywhere }
+p { color: var(--text) }
+[role=alert] { color: var(--danger) }
+[role=status], code, pre { color: var(--system) }
+code, pre, .editor .cm-editor .cm-scroller { font-family: var(--mono) }
+code, pre { font-size: .88em }
+a { color: var(--system); text-underline-offset: 3px }
+button, input, select, textarea { font: inherit; color: inherit; max-width: 100% }
+button, select, input:not([type=checkbox], [type=radio], [type=hidden]) { min-height: var(--target) }
+::placeholder { color: var(--muted); opacity: 1 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+@media (pointer: coarse) { :root { --target: 44px } }
 
 form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: clamp(18px, 4vw, 32px) }
 form footer, form footer > div { display: flex; gap: 10px; flex-wrap: wrap }

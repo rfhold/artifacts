@@ -21,21 +21,24 @@
     align-items: center;
     justify-content: center;
     gap: 7px;
-    padding: 8px 14px;
+    padding: 7px 14px;
     color: var(--on-accent);
     background: var(--accent);
     border: 1px solid transparent;
     border-radius: var(--radius);
-    font-weight: 550;
-    white-space: nowrap;
+    font-size: .933em;
+    font-weight: 500;
+    overflow-wrap: anywhere;
     cursor: pointer;
   }
   button:not([data-variant="primary"]) {
-    background: var(--surface);
-    border-color: var(--border);
+    background: var(--plate);
+    border-color: var(--line);
     color: var(--ink);
   }
   button[data-variant="danger"] { color: var(--danger) }
-  button:hover:enabled { filter: brightness(.94) }
-  button:disabled { opacity: .55; cursor: not-allowed }
+  button:hover:enabled { background: var(--tint) }
+  button[data-variant="primary"]:hover:enabled { background: white }
+  button[data-variant="primary"]:active:enabled { background: #d9d5cc }
+  button[data-variant]:disabled { background: var(--surface); color: var(--muted); border-color: var(--border); cursor: not-allowed }
 </style>

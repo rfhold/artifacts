@@ -120,11 +120,14 @@ fn delivery_failures_are_bounded() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh disposable local PostgreSQL database with pgmq installed"]
+#[ignore = "requires disposable PUSH_FIXTURE_DATABASE_URL with pgmq and NATS_URL with JetStream"]
 async fn durable_queue() -> Result<()> {
+    let mut queue = Queue::fixture(Kind::Notifications).await?;
     let db = PgPool::connect(&env::var("PUSH_FIXTURE_DATABASE_URL")?).await?;
     sqlx::raw_sql(
         "CREATE EXTENSION pgmq;
+        SELECT pgmq.create('builds');
+        CREATE TABLE builds(id uuid PRIMARY KEY, status text);
         CREATE TABLE installations(id uuid PRIMARY KEY,owner_id text,actor text,artifact_id uuid default gen_random_uuid(),
             origin text default 'https://app.test',secret bytea default sha256(convert_to('alice-device','UTF8')),
             paired boolean default true,expires_at timestamptz default now()+interval '1 day');
@@ -145,6 +148,9 @@ async fn durable_queue() -> Result<()> {
     .execute(&db)
     .await?;
     sqlx::raw_sql(include_str!("../../migrations/0017_push.sql"))
+        .execute(&db)
+        .await?;
+    sqlx::raw_sql(include_str!("../../migrations/0021_job_outbox.sql"))
         .execute(&db)
         .await?;
     let dir = tempfile::tempdir()?;
@@ -169,13 +175,32 @@ async fn durable_queue() -> Result<()> {
     for _ in 0..2 {
         enqueue(&db, installation, "rule", "v1", "1", &payload).await?;
     }
-    assert!(next(&db, &sender, allow, async |_| Some(503)).await?);
-    assert!(!next(&db, &sender, allow, async |_| unreachable!()).await?);
-    time::sleep(Duration::from_secs(6)).await;
-    assert!(next(&db, &sender, allow, async |_| Some(201)).await?);
+    assert!(next(&mut queue, &db, &sender, allow, async |_| Some(503)).await?);
+    let first = sqlx::query_scalar::<_, Uuid>("SELECT id FROM notification_deliveries")
+        .fetch_one(&db)
+        .await?;
+    queue.duplicate(first).await?;
+    assert!(
+        next(&mut queue, &db, &sender, allow, async |_| unreachable!(
+            "early retry"
+        ))
+        .await?
+    );
+    assert!(!next(&mut queue, &db, &sender, allow, async |_| unreachable!()).await?);
+    sqlx::query("UPDATE notification_deliveries SET available_at=now(),dispatch_at=now()")
+        .execute(&db)
+        .await?;
+    assert!(next(&mut queue, &db, &sender, allow, async |_| Some(201)).await?);
+    queue.duplicate(first).await?;
+    assert!(
+        next(&mut queue, &db, &sender, allow, async |_| unreachable!(
+            "already sent"
+        ))
+        .await?
+    );
     enqueue(&db, installation, "rule", "v1", "1", &payload).await?;
     enqueue(&db, installation, "rule", "obsolete", "discard", &payload).await?;
-    assert!(!next(&db, &sender, allow, async |_| unreachable!()).await?);
+    assert!(!next(&mut queue, &db, &sender, allow, async |_| unreachable!()).await?);
     let row = sqlx::query_as::<_, (String, i32, bool)>(
         "SELECT status,attempts,payload IS NULL FROM notification_deliveries",
     )
@@ -185,6 +210,7 @@ async fn durable_queue() -> Result<()> {
     enqueue(&db, installation, "rule", "v1", "2", &payload).await?;
     assert!(
         next(
+            &mut queue,
             &db,
             &sender,
             async |_, _, _| Ok(false),
@@ -195,6 +221,7 @@ async fn durable_queue() -> Result<()> {
     enqueue(&db, installation, "rule", "v1", "3", &payload).await?;
     assert!(
         next(
+            &mut queue,
             &db,
             &sender,
             async |db: &PgPool, _, _| {
@@ -213,6 +240,7 @@ async fn durable_queue() -> Result<()> {
         .await?;
     assert!(
         next(
+            &mut queue,
             &db,
             &sender,
             async |_, _, _| unreachable!(),
@@ -234,6 +262,7 @@ async fn durable_queue() -> Result<()> {
     }
     assert!(
         next(
+            &mut queue,
             &db,
             &sender,
             async |_, _, _| unreachable!("not an app rule"),
@@ -242,7 +271,7 @@ async fn durable_queue() -> Result<()> {
         .await?
     );
     assert!(
-        !next(&db, &sender, allow, async |_| unreachable!(
+        !next(&mut queue, &db, &sender, allow, async |_| unreachable!(
             "duplicate notice"
         ))
         .await?
@@ -307,7 +336,7 @@ async fn durable_queue() -> Result<()> {
         .execute(&db)
         .await?;
     enqueue(&db, installation, "rule", "v2", "5", &payload).await?;
-    assert!(next(&db, &sender, allow, async |_| Some(410)).await?);
+    assert!(next(&mut queue, &db, &sender, allow, async |_| Some(410)).await?);
     assert!(
         !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM push_subscriptions)")
             .fetch_one(&db)

@@ -1,0 +1,37 @@
+#account, #update {
+  position: fixed;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  max-width: calc(100vw - 24px);
+  background: #09090b;
+  color: #f1f3f7;
+  border: 1px solid #ffffff21;
+  border-radius: 16px;
+  padding: 6px 6px 6px 16px;
+  box-shadow: 0 4px 24px #0006;
+  font: 14px/1.5 "Noto Sans", system-ui, sans-serif;
+}
+#account { right: 12px }
+#update { left: 50%; transform: translateX(-50%); width: max-content }
+#account:not([hidden]), #update:not([hidden]) { display: flex; align-items: center; gap: 8px }
+#account a, #update button {
+  white-space: nowrap;
+  font: inherit;
+  font-weight: 500;
+  text-decoration: none;
+  padding: 12px;
+  background: #faf5eb;
+  color: #000;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+#account button, #update #later { background: none; color: inherit; cursor: pointer }
+#account button { font-size: 22px; border: 0; width: 44px; height: 44px; flex-shrink: 0 }
+:is(#account,#update) :focus-visible { outline: 2px solid #b3c7e6; outline-offset: 2px }
+#account.compact { padding: 0 }
+#account.compact :is(span,button), body:has(#update:not([hidden])) #account { display: none }
+@media (max-width: 360px) {
+  #account, #update { flex-wrap: wrap; padding: 6px }
+  #account span { flex-basis: 100%; padding-inline: 8px }
+}

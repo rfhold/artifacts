@@ -222,14 +222,14 @@
         {/each}
       </select>
     </label>
-    <span>{artifact.promoted ? `Promoted v${artifact.promoted}` : 'Not promoted'}</span>
+    <span>{artifact.promoted ? `v${artifact.promoted} live` : 'Not promoted'}</span>
     <Button label="Settings" variant="secondary" onclick={() => select(number, version?.entry, true)} />
     <Sharing kind="artifact" id={artifact.id} disabled={busy} />
     {#if origin && artifact.promoted && artifact.versions[artifact.promoted - 1]?.pwa?.enabled}
       <a href={origin}>Open PWA</a>
     {/if}
     {#if origin}
-      <Button label="Launch" disabled={busy || dirty} onclick={() => navigate(`/launch/${artifact!.id}?version=${number}`)} />
+      <Button label="Launch" variant="secondary" disabled={busy || dirty} onclick={() => navigate(`/launch/${artifact!.id}?version=${number}`)} />
     {/if}
     <Builds {artifact} version={number} {origin} disabled={busy || dirty} {updated} />
   </div>
@@ -350,8 +350,8 @@
 <style>
   .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 18px; border-bottom: 1px solid var(--border) }
   span, small { color: var(--muted); overflow-wrap: anywhere }
-  span { margin-right: auto }
-  select { max-width: 100%; background: var(--surface); color: var(--ink); padding: 9px; border: 1px solid var(--border); border-radius: var(--radius) }
+  span { margin-right: auto; color: var(--system) }
+  select { max-width: 100%; background: var(--plate); color: var(--ink); padding: 9px; border: 1px solid var(--line); border-radius: var(--radius) }
   label { min-width: 0 }
   form label { display: grid; gap: 6px }
   small button { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0 }

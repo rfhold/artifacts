@@ -1,6 +1,8 @@
 FROM ghcr.io/pgmq/pg18-pgmq@sha256:b13bdbe173273d10001549ac711e8fff81e503b5987c96066e055471f21b2440 AS pgmq
-FROM ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:1c9eaa2c2ac01df8deb789cd992f50d5814fa5b47e97e9ee83849638bd62c93f AS cnpg
+FROM ghcr.io/cloudnative-pg/postgresql:18-system-trixie@sha256:c3c5892ccc22ed7767e3ba27dedfe6befe460d4b2a8aaa4b0371c1041b2dc701 AS cnpg
 COPY --from=pgmq /usr/share/postgresql/18/extension/pgmq* /usr/share/postgresql/18/extension/
+USER 26:102
+RUN set -e; for cmd in check-wal-archive wal-archive wal-restore backup restore backup-list backup-delete; do barman-cloud-$cmd --version; done
 ARG REVISION
 LABEL org.opencontainers.image.revision=$REVISION
 USER 65532:65532

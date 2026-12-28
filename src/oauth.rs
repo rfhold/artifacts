@@ -185,9 +185,17 @@ impl Service {
         id: Uuid,
         actor: &str,
         required_status: Option<&str>,
+        browser: Option<Vec<u8>>,
     ) -> Result<(Transaction<'_, Postgres>, Remote, Option<(Secrets, Uuid)>), Status> {
         access::allowed(&self.db, "connection", id, "view").await?;
         let mut tx = self.db.begin().await.map_err(internal)?;
+        if required_status.is_none()
+            && !crate::identity::lock_session(&mut tx, actor, browser)
+                .await
+                .map_err(internal)?
+        {
+            return Err(Status::unauthenticated("Sign in again"));
+        }
         let body:serde_json::Value=sqlx::query_scalar("SELECT body FROM documents WHERE owner_id=$1 AND kind='connection' AND id=$2 AND can_access(principal,acl,$3,'view') FOR UPDATE")
             .bind(OWNER).bind(id).bind(actor).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
         let encrypted: Option<(Vec<u8>, Uuid)> = sqlx::query_as(
@@ -224,7 +232,7 @@ impl Service {
         .await
         .map_err(internal)?
         .ok_or_else(missing)?;
-        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("pending")).await?;
+        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("pending"), None).await?;
         let (mut secrets, _) = secrets.ok_or_else(missing)?;
         let resume = secrets.consent_return.take();
         secrets.grant = None;
@@ -349,6 +357,7 @@ pub async fn callback(
 pub(crate) struct ConsentReturn {
     pub path: String,
     pub destination: serde_json::Value,
+    pub session: Vec<u8>,
 }
 
 #[tonic::async_trait]
@@ -432,7 +441,11 @@ impl ConnectionService for Service {
         let consent = req.extensions().get::<ConsentReturn>().cloned();
         let id = uuid(&req.into_inner().connection_id)?;
         // Registration may be reused across flows, but never carry forward a token.
-        let (mut tx, remote, existing) = self.lock(id, &actor, None).await?;
+        let session = consent
+            .as_ref()
+            .map(|review| review.session.clone())
+            .or_else(access::session);
+        let (mut tx, remote, existing) = self.lock(id, &actor, None, session).await?;
         if let Some(review) = &consent {
             let destination = serde_json::json!({
                 "endpoint":remote.endpoint,"auth":remote.auth,"requestedScopes":remote.requested_scopes
@@ -597,7 +610,7 @@ impl Service {
     ) -> Result<(url::Url, Option<String>, GrantLease), Status> {
         let actor = self.actor().await?;
         let id = uuid(id)?;
-        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("authorized")).await?;
+        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("authorized"), None).await?;
         let (token, grant_id) = if remote.auth == "dcr" {
             let auth = || Status::unauthenticated("Authorize this server first");
             let (mut secrets, grant_id) = secrets.ok_or_else(auth)?;

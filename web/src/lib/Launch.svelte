@@ -109,7 +109,11 @@
 <style>
   section { display: flex; flex-direction: column; height: 100dvh }
   header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border) }
-  span { margin-left: auto; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-  div { margin: auto; display: grid; gap: 12px; justify-items: center }
+  span { margin-left: auto; color: var(--system); font: 13px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  div { margin: auto; display: grid; gap: 16px; justify-items: center; width: min(92%, 460px); overflow-wrap: anywhere; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--panel-radius) }
+  @media (max-width: 540px) {
+    header { flex-wrap: wrap; justify-content: space-between; gap: 6px }
+    span { order: 3; width: 100% }
+  }
   iframe { flex: 1; width: 100%; border: 0 }
 </style>

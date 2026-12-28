@@ -390,6 +390,7 @@ async fn decide(
             request.extensions_mut().insert(oauth::ConsentReturn {
                 path: resume,
                 destination: app.destinations[alias].clone(),
+                session: identity::session_hash(&headers).ok_or(StatusCode::UNAUTHORIZED)?,
             });
             let flow = access::as_actor(actor, oauth.start_o_auth(request)).await;
             return Ok(match flow {
@@ -409,6 +410,12 @@ async fn decide(
         _ => return Err(StatusCode::BAD_REQUEST),
     };
     let mut tx = db.begin().await.map_err(internal)?;
+    if !identity::lock_session(&mut tx, &actor, identity::session_hash(&headers))
+        .await
+        .map_err(internal)?
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     let live:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM documents d JOIN builds b ON b.artifact_id=d.id WHERE d.kind='artifact' AND d.id=$1 AND b.id=$2 FOR SHARE OF d)")
         .bind(app.artifact).bind(app.build).fetch_one(&mut *tx).await.map_err(internal)?;
     if !live {

@@ -329,7 +329,9 @@ pub(crate) async fn frame_actor(
         LEFT JOIN installations i ON i.id=l.installation_id
         WHERE sha256(uuid_send(l.id))=decode($1,'hex') AND l.build_id=$2 AND o.origin=$3
         AND l.owner_id=$4 AND l.actor IS NOT NULL AND l.expires_at>now()
-        AND (l.installation_id IS NULL OR (i.actor=l.actor AND i.paired AND i.expires_at>now()
+        AND ((l.installation_id IS NULL AND EXISTS(SELECT FROM browser_sessions
+            WHERE token_hash=l.browser_session AND user_id=l.actor AND expires_at>now()))
+           OR (i.actor=l.actor AND i.paired AND i.expires_at>now()
            AND (i.actor='public' OR EXISTS(SELECT FROM browser_sessions WHERE token_hash=i.foreground_session
             AND user_id=i.actor AND expires_at>now()))
            AND EXISTS(SELECT FROM promotions WHERE active=l.build_id AND artifact_id=i.artifact_id)))")
