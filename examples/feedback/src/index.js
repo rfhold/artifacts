@@ -1,6 +1,7 @@
 import { mcp } from 'shell:bridge'
 import { context } from 'shell:context'
 import { navigation } from 'shell:navigation'
+import { session } from 'shell:session'
 import { capture } from './snapshot.js'
 
 const markup = `
@@ -90,6 +91,13 @@ export function createFeedback({ binding = 'feedback' } = {}) {
       if (result.isError) throw Error(result.content?.[0]?.text || `${name} failed`)
     }
 
+    // Whoever can edit this app may have an agent session linked to it. The saved feedback counts either way.
+    async function tell() {
+      if (!session.current()?.link) return false
+      const about = `${category.value} feedback on ${artifactTitle}, saved as ${id}`
+      return session.send({ text: message.value.trim().slice(0, 4000), about: about.slice(0, 500) }).then(() => true, () => false)
+    }
+
     function close() {
       controller.abort()
       dialog.close()
@@ -133,7 +141,7 @@ export function createFeedback({ binding = 'feedback' } = {}) {
         const put = { key: { collection: 'feedback', id }, fieldsJson }
         await call('submissions', 'write_batch', storeId => ({ storeId, mutations: [{ put }] }))
         dialog.innerHTML = `<form method="dialog"><h2 id="heading">Feedback sent</h2>
-          <p role="status">Thank you for your feedback.</p><footer><button type="button">Done</button></footer></form>`
+          <p role="status">${await tell() ? 'Your linked session has it too.' : 'Thank you for your feedback.'}</p><footer><button type="button">Done</button></footer></form>`
         const done = dialog.querySelector('button')
         done.onclick = close
         cancel.disabled = false

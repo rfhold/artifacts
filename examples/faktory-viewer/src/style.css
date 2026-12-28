@@ -43,6 +43,7 @@
 .fn-page img { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; border-radius: 6px } .fn-page img:not([src]) { visibility: hidden }
 .fn-page.in { display: block; overflow: auto; cursor: zoom-out; scrollbar-width: none } .fn-page.in img { max-width: none; max-height: none; width: max(220cqw, 1100px) }
 .fn-low { flex: none; min-height: 44px; padding: 4px 12px calc(14px + env(safe-area-inset-bottom)) }
+.fk-talk small { display: block; color: var(--sys); font-size: 13px } .sheet .adder { margin: 8px 12px 4px }
 .sheet h3 { margin: 18px 12px 2px; font-size: 14px; font-weight: 500; color: var(--muted) } .sheet section:empty { display: none } .sheet ul { margin: 0; padding: 0; list-style: none }
 .sheet li:not(.none) > .name { padding: 10px 12px } .sheet li b { color: var(--sys); font-weight: 500 }
 .fk-row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 0 12px; border-radius: 10px; text-align: left; text-decoration: none; color: inherit } .fk-row:hover { background: var(--plate) } .fk-row small { color: var(--sys); font-size: 13px } .sheet .fk-row.on .name { color: var(--you) }

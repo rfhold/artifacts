@@ -12,6 +12,7 @@ export function mount(root) {
   let shown, home = false, touched = 0, tapped = false
   try { createScene(document.createElement('div')) } catch { s.flat = true }
   s.more = () => more(root, s)
+  s.looking = part => [...root.querySelectorAll('.fk-head p, .fk-head h1'), { textContent: part ? label(part) : '' }].map(n => n.textContent.trim()).filter(Boolean).join(', ').slice(0, 500)
   const list = views.map(v => ({ ...v, run(app, store) {
     home = !s.id
     shown = home ? null : v.name
@@ -33,7 +34,7 @@ export function mount(root) {
   bar.node.prepend(back)
   function frame() {
     back.hidden = tabs.hidden = home
-    menu.hidden = home && !standalone()
+    menu.hidden = home && !standalone() && !s.session?.link
     menu.title = home ? 'More' : 'Versions, files and requests'
     menu.setAttribute('aria-label', menu.title)
   }
@@ -41,6 +42,7 @@ export function mount(root) {
   s.on(() => { if (!tapped && (s.id ? s.view : null) !== shown) show(views.findIndex(v => v.name === s.view)) })
   root.addEventListener('pointerdown', () => { touched = Date.now() }, { capture: true, signal: life.signal })
   addEventListener('keydown', e => { if (e.key === 'Escape' && s.id && !root.querySelector('.sheet') && !e.target.closest?.('input')) s.home() }, { capture: true, signal: life.signal })
+  s.on(frame)
   // The shelf turns into the bench by itself once per piece of work, unless someone is using it.
   let followed
   s.on(() => {
@@ -54,17 +56,39 @@ export function mount(root) {
   return () => { life.abort(); s.close(); root.replaceChildren() }
 }
 
+/* What the linked session was asked, and what it answered. */
+function talk(s, section, closed) {
+  if (!s.session?.link) return
+  const about = s.looking()
+  el(`<h3>${esc(s.session.link.label ?? 'Your session')}</h3>`, section)
+  const ul = el('<ul class="fk-talk"></ul>', section)
+  const ask = el('<form class="adder"><input aria-label="Ask about this view" placeholder="Ask about this view" autocomplete="off" maxlength="4000" enterkeyhint="send"></form>', section), [input] = ask.children
+  const fill = () => ul.replaceChildren(...(s.session?.messages ?? []).slice(-5).map(m =>
+    el(`<li><span class="name">${esc(m.text)}<small>${esc(m.reply ?? 'Waiting for an answer')}</small></span></li>`)))
+  fill()
+  closed(s.on(fill))
+  ask.onsubmit = async e => {
+    e.preventDefault()
+    const text = input.value.trim()
+    if (!text || input.readOnly) return
+    input.readOnly = true
+    try { await s.tell(text, about); input.value = '' } catch (error) { s.toast(error.message) }
+    input.readOnly = false
+  }
+}
+
 function more(root, s) {
   const { id } = s
   const { body, foot, closed, close } = sheet(root, s, id ? s.nameOf(id) : 'Faktory')
   if (standalone()) el('<button>Sign out on this device</button>', foot).onclick = async () => {
     try { await disconnect(); location.replace('/') } catch (e) { s.toast(e.message) }
   }
+  let open = true
+  talk(s, el('<section></section>', body), closed)
+  closed(() => { open = false })
   if (!id) return
   const [asked, versions, files] = ['asked', 'versions', 'files'].map(() => el('<section></section>', body))
-  let open = true
-  const off = s.on(() => requests())
-  closed(() => { open = false; off() })
+  closed(s.on(() => requests()))
   function requests() {
     asked.replaceChildren()
     if (id !== s.id || !s.requests.length) return

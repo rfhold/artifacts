@@ -147,11 +147,12 @@ function bench(app, s) {
     if (!text || input.readOnly) return
     input.readOnly = true
     try {
-      const request = await s.ask(id, text, part)
+      const linked = !!s.session?.link
+      const request = linked ? await s.tell(text, s.looking(part)) : await s.ask(id, text, part)
       input.value = ''
       input.blur()
       point(null)
-      s.toast(`Asked for on ${s.nameOf(id)}`, request && (() => s.unask(id, request).catch(error => s.toast(error.message))))
+      if (!linked) s.toast(`Asked for on ${s.nameOf(id)}`, request && (() => s.unask(id, request).catch(error => s.toast(error.message))))
     } catch (error) { s.toast(error.message) }
     input.readOnly = false
   }

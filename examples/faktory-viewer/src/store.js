@@ -1,6 +1,7 @@
 import { mcp } from 'shell:bridge'
 import { readParts, splitParts } from 'shell:geometry'
 import { navigation } from 'shell:navigation'
+import { session } from 'shell:session'
 import * as F from './faktory.js'
 
 const GLB = 'model/gltf-binary'
@@ -12,7 +13,7 @@ export function createStore() {
   let reading, again = false, live, soon
   const server = () => mcp.server('faktory')
   const s = {
-    ready: false, models: [], work: [], ...F.parseRoute(navigation.current()), steps: [], requests: [], scroll: 0,
+    ready: false, models: [], work: [], ...F.parseRoute(navigation.current()), steps: [], requests: [], scroll: 0, session: null,
     toast: () => {}, status: () => {},
     on(f) { subs.add(f); return () => subs.delete(f) },
     emit: () => [...subs].forEach(f => subs.has(f) && f()),
@@ -76,6 +77,12 @@ export function createStore() {
     },
     bytes: (uri, type) => F.bytes(server(), uri, type, life.signal),
     print: async uri => F.printLink(await F.json(server(), uri, life.signal)),
+    /* A linked session gets the request at once, with what is on screen. Without one it waits in Faktory. */
+    async tell(text, about) {
+      const { label = null, listening } = s.session.link
+      await session.send({ text, about })
+      s.toast(`${listening ? 'Sent to' : 'Waiting for'} ${label ?? 'your session'}`)
+    },
     async ask(id, text, part) {
       const { request, requests } = await F.call(server(), 'request.create', { model_id: id, text, ...(part && { part }) }, life.signal)
       void refresh()
@@ -161,8 +168,16 @@ export function createStore() {
       const to = F.parseRoute(next)
       if (F.routeOf(to) !== F.routeOf(s)) move(to)
     })
+    let answered
+    const unlink = session.subscribe(state => {
+      s.session = state
+      const done = state?.messages.filter(m => m.reply) ?? [], fresh = answered && done.findLast(m => !answered.has(m.id))
+      if (state) answered = new Set(done.map(m => m.id))
+      s.emit()
+      if (fresh) s.toast(fresh.reply)
+    })
     const poll = setInterval(refresh, 20000)
-    life.signal.addEventListener('abort', () => { clearInterval(poll); clearTimeout(soon); off(); document.removeEventListener('visibilitychange', wake) })
+    life.signal.addEventListener('abort', () => { clearInterval(poll); clearTimeout(soon); off(); unlink(); document.removeEventListener('visibilitychange', wake) })
     void refresh()
   }
   return Object.assign(s, { refresh })
