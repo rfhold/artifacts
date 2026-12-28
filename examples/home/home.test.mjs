@@ -161,8 +161,8 @@ test('cancellation stops a preflight and preserves uncertainty after dispatch', 
 })
 
 const HOUSE = {
-  ceil: 'light.ceiling', desk: 'light.desk', table: 'light.table', f1: 'light.floor', couch: 'light.couch', tree: 'light.tree', kn: 'light.kitchen', x1c: 'light.printer', out: 'light.yard',
-  up: 'climate.up', down: 'climate.down', front: 'lock.front', back: 'lock.back', charger: 'switch.charger', weather: 'weather.home', closet: 'binary_sensor.closet',
+  ceil: 'light.ceiling', table: 'light.table', f1: 'light.floor', f2: 'light.reading', couch: 'light.couch', tree: 'light.tree', kn: 'light.kitchen', x1c: 'light.printer', out: 'light.yard',
+  up: 'climate.up', down: 'climate.down', front: 'lock.front', back: 'lock.back', charger: 'switch.charger', power: 'sensor.charger', weather: 'weather.home', closet: 'binary_sensor.closet',
 }
 
 async function compile(t) {
@@ -222,13 +222,14 @@ test('every view works the live house without confirmations', { skip: !process.e
   let broken = false
   const put = (id, state, extra) => rows.set(id, { ...rows.get(id), entity_id: id, state, availability: state === 'unavailable' ? 'unavailable' : 'available', last_updated: new Date().toISOString(), ...extra })
   const dims = { 'light.turn_on': { field: 'brightness_pct', min: 1, max: 100, step: 1 }, 'light.turn_off': {} }
-  const lights = { ceiling: 0, desk: 80, table: 0, floor: 75, couch: 45, kitchen: 60, printer: 90, yard: 0 }
+  const lights = { ceiling: 0, table: 80, floor: 75, reading: 0, couch: 45, kitchen: 60, printer: 90, yard: 0 }
   for (const [name, v] of Object.entries(lights)) put(`light.${name}`, v ? 'on' : 'off', { friendly_name: `${name[0].toUpperCase()}${name.slice(1)} lamp`, actions: dims, values: v ? { brightness: v * 2.55 } : {} })
   put('light.tree', 'unavailable', { friendly_name: 'Tree', actions: {}, values: {} })
   for (const id of ['climate.up', 'climate.down']) put(id, 'heat', { friendly_name: 'Thermostat', values: { temperature: 70, current_temperature: 68 }, actions: { 'climate.set_temperature': { field: 'temperature', min: 55, max: 85, step: 1 }, 'climate.turn_off': {}, 'climate.turn_on': {} } })
   put('lock.front', 'locked', { friendly_name: 'Front lock', actions: {} })
   put('lock.back', 'unlocked', { friendly_name: 'Back lock', actions: { 'lock.lock': {}, 'lock.unlock': {} } })
   put('switch.charger', 'off', { friendly_name: 'Car charger', actions: { 'switch.turn_on': {}, 'switch.turn_off': {} } })
+  put('sensor.charger', '0', { friendly_name: 'Charger power', device_class: 'power', unit_of_measurement: 'W' })
   put('weather.home', 'snowy', { friendly_name: 'Forecast' })
   put('binary_sensor.closet', 'on', { friendly_name: 'Closet door', device_class: 'door' })
   put('media_player.den', 'playing', { friendly_name: 'Den speaker', values: { volume_level: .4 }, actions: { 'media_player.pause': {}, 'media_player.volume_set': { field: 'volume_level', min: 0, max: 1 } } })
@@ -283,14 +284,14 @@ test('every view works the live house without confirmations', { skip: !process.e
 
   // House
   await control('button', 'Kitchen, 60%').waitFor()
-  await control('button', 'Lab, Closet open').waitFor()
+  await control('button', 'Entry, Closet open').waitFor()
   await shot('house')
   await control('button', /^Bedroom, Off/).press('Enter')
   await sent('light_turn_on', 'light.ceiling', {})
   await control('button', 'Kitchen, 60%').press('Enter')
   await sent('light_turn_off', 'light.kitchen', {})
-  await drag(control('button', /^Office/), -60)
-  await until('dimmed', () => calls.some(([name, id, { brightness_pct: v }]) => name === 'light_turn_on' && id === 'light.desk' && v < 80))
+  await drag(control('button', /^Entry/), -60)
+  await until('dimmed', () => calls.some(([name, id, { brightness_pct: v }]) => name === 'light_turn_on' && id === 'light.table' && v < 80))
   await control('slider', 'Upstairs heat').press('ArrowRight')
   await control('slider', 'Upstairs heat').press('ArrowRight')
   await sent('climate_set_temperature', 'climate.up', { temperature: 72 })
@@ -319,6 +320,11 @@ test('every view works the live house without confirmations', { skip: !process.e
   await control('button', 'Pads').click()
   await control('button', /^Car charger/).click()
   await sent('switch_turn_on', 'switch.charger', {})
+  const draws = async state => { put('sensor.charger', state); await page.evaluate(change => window.changed(change), { entity_id: 'sensor.charger', state, availability: 'available', observed_at: new Date().toISOString() }) }
+  await draws('3')
+  await ui.getByText('On, not charging').waitFor()
+  await draws('1430')
+  await ui.getByText('Charging 1.4 kW').waitFor()
   await shot('pads')
   await control('button', /^Doors/).click()
   await ui.getByRole('heading', { name: 'Doors' }).waitFor()
@@ -333,10 +339,10 @@ test('every view works the live house without confirmations', { skip: !process.e
   await ui.getByRole('heading', { name: 'Movie' }).waitFor()
   await shot('mixer')
   broken = true
-  await control('slider', 'Table lamp').press('ArrowUp')
-  await ui.getByText('Table lamp didn’t respond').waitFor()
+  await control('slider', 'Reading lamp').press('ArrowUp')
+  await ui.getByText('Reading lamp didn’t respond').waitFor()
   broken = false
-  await until('restored', async () => await control('slider', 'Table lamp').getAttribute('aria-valuenow') === '0')
+  await until('restored', async () => await control('slider', 'Reading lamp').getAttribute('aria-valuenow') === '0')
 
   // Everything
   await control('button', 'Tasks, sensors and settings').click()

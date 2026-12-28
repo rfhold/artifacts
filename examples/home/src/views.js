@@ -122,51 +122,66 @@ const SKY = { 'clear-night': 'Clear', partlycloudy: 'Partly cloudy', 'snowy-rain
 
 /* House */
 const ART = {
-  bed: ['##............', '##.####.......', '##############', '##############', '##..........##'],
+  bed: ['..##########..', '..#...##...#..', '.############.', '##############', '##############', '.#..........#.'],
   stand: ['.oo.', 'oooo', '.##.', '.##.', '####', '####', '#..#'],
-  hang: ['..#..', '..#..', '.ooo.', 'ooooo'],
-  floor: ['ooo', 'ooo', '.#.', '.#.', '.#.', '.#.', '.#.', '.#.', '###'],
-  couch: ['..########..', '..########..', '##.######.##', '############', '############'],
-  glow: ['oooooooooo'],
   tree: ['...o...', '...#...', '..###..', '..#o#..', '.#####.', '.o###o.', '#######', '..o#o..', '...#...'],
-  counter: ['##############', '.#####..#####.', '.#####..#####.', '.#####..#####.', '.#####..#####.'],
-  fridge: ['#####', '#####', '#####', '.....', '#####', '#####', '#####', '#####', '#####', '#####'],
-  desk: ['...#######....', '...#######....', '...#######....', '......#.......', '##############', '#............#', '#............#', '#............#'],
-  arm: ['ooo.', 'ooo#', '...#', '..##'],
-  wash: ['ooooooooo'],
-  car: ['....######....', '...#..#...#...', '#############.', '##############', '.##........##.'],
-  plug: ['##', '##', '##', '.#', '.#', '.#', '.#'],
   printer: ['#########', '#ooooooo#', '#.......#', '#...#...#', '#..###..#', '#.#####.#', '#########'],
+  console: ['.ooo.', '.ooo.', '..#..', '#####', '#...#', '#...#', '#...#'],
+  door: ['#####', '#...#', '#...#', '#...#', '#...#', '#..k#', '#...#', '#...#', '#...#', '#...#'],
   rack: ['#####', '#sss#', '#####', '#sss#', '#####', '#sss#', '#####', '#sss#', '#####'],
+  stairs: ['......##', '......##', '....####', '....####', '..######', '..######', '########', '########'],
+  pole: ['11...', '11#..', '..#22', '..#22', '33#..', '33#..', '..#..', '..#..', '..#..', '..#..', '..#..', '.###.'],
+  tv: Array(6).fill('###############'),
+  couch: ['.##############.', '################', '################', '################'],
+  glow: ['oooooooooooooooo'],
+  fire: ['#########', '#########', '##.....##', '##.....##', '##.....##', '##.....##'],
+  fridge: ['#####', '#####', '#####', '.....', '#####', '#####', '#####', '#####', '#####', '#####'],
+  upper: ['oooooo', '######', '######', '######'],
+  counter: ['#############', '.#####.#####.', '.#####.#####.', '.#####.#####.'],
+  car: ['....######....', '...#..#...#...', '#############.', '##############', '.##........##.'],
+  plug: ['pp', 'pp', 'pp', '.#', '.#', '.#', '.#'],
   oak: ['..###..', '.#####.', '#######', '#######', '.#####.', '...#...', '...#...', '...#...'],
   post: ['oo', 'oo', '.#', '.#', '.#', '.#'],
 }
-/* art, x share, rows above the floor (or 'top'), lamp */
+const STRIPS = ['glow', 'upper', 'cafe']
+/* art, x share, rows above the floor, lamps or lock */
 const SET = {
-  bed: [['hang', .5, 'top', 'ceil'], ['stand', 0, 0, 'doorn'], ['bed', .5, 0], ['stand', 1, 0, 'winn']],
-  office: [['wash', .12, 'top', 'wall'], ['desk', 0, 0], ['arm', .47, 4, 'desk'], ['stand', 1, 0, 'table']],
-  living: [['tree', 0, 0, 'tree'], ['floor', .31, 0, 'f1'], ['couch', .62, 1], ['glow', .61, 0, 'couch'], ['floor', .89, 0, 'f2'], ['floor', 1, 0, 'f3']],
-  kitchen: [['hang', .08, 'top', 'kn'], ['hang', .55, 'top', 'ks'], ['counter', 0, 0], ['fridge', 1, 0]],
+  bed: [['cafe', 0, 0, 'ceil'], ['stand', 0, 0, 'doorn'], ['bed', .5, 0], ['stand', 1, 0, 'winn']],
+  hall: [['tree', .5, 0, 'tree']],
+  lab: [['printer', .5, 0, 'x1c']],
+  entry: [['console', 0, 0, 'table'], ['door', .28, 0, 'front'], ['rack', .58, 0], ['stairs', 1, 0]],
+  living: [['pole', 0, 0, 'f1', 'f2', 'f3'], ['tv', .4, 7], ['fire', 1, 0], ['couch', .42, 1], ['glow', .42, 0, 'couch']],
+  kitchen: [['door', 0, 0, 'back'], ['fridge', .3, 0], ['counter', 1, 0], ['upper', .64, 8, 'kn'], ['upper', 1, 8, 'ks']],
   garage: [['plug', 0, 0], ['car', 1, 0]],
-  lab: [['printer', 0, 0, 'x1c'], ['rack', 1, 0]],
   yard: [['oak', 0, 0], ['post', 1, 0, 'out']],
 }
+const NEED = { bed: 24, hall: 9, lab: 11, entry: 26, living: 32, kitchen: 25, garage: 17, yard: 10 }
+const power = w => w === null ? '' : w < 995 ? `${Math.round(w)} W` : `${(w / 1000).toFixed(1)} kW`
+/* The string of bulbs around the bedroom ceiling. */
+const cafe = cols => {
+  const n = Math.min(20, Math.floor(cols / 2)), at = new Set(Array.from({ length: n }, (_, i) => Math.round((i + .5) * cols / n - .5)))
+  return ['#'.repeat(cols), Array.from({ length: cols }, (_, i) => at.has(i) ? 'o' : '.').join('')]
+}
 function roomView(parent, h, r) {
-  const n = el(`<div class="room r-${r.id}" role="button" tabindex="0"><p><span>${r.name}</span><output></output></p></div>`, parent), out = n.querySelector('output'), need = { living: 31, lab: 14, garage: 16, kitchen: 20, yard: 9, bed: 23, office: 18 }[r.id]
+  const n = el(`<div class="room r-${r.id}" role="button" tabindex="0"><p><span>${r.name}</span><output></output></p></div>`, parent), out = n.querySelector('output'), need = NEED[r.id]
   let P = 6
   let cells = [], bulbs = [], key = '', hot = false
   const place = (w, H) => {
     const cols = Math.floor(w / P), rows = Math.floor(H / P)
     cells = Array.from({ length: rows }, () => Array(cols).fill(0)); bulbs = []
-    for (const [art, x, up, id] of SET[r.id]) {
-      if (id && !h.lights.some(l => l.id === id)) continue
-      const a = ART[art], lamp = h.lights.find(l => l.id === id), x0 = Math.round((cols - a[0].length) * x), y0 = up === 'top' ? 0 : rows - a.length - up, own = []
+    for (const [art, x, up, ...ids] of SET[r.id]) {
+      const a = art === 'cafe' ? cafe(cols) : ART[art], lamps = ids.map(id => h.lights.find(l => l.id === id)), lock = h.locks.find(d => d.id === ids[0])
+      const x0 = Math.round((cols - a[0].length) * x), y0 = art === 'cafe' ? 0 : rows - a.length - up, own = lamps.map(() => [])
       a.forEach((line, j) => [...line].forEach((ch, i) => {
         if (ch === '.' || !cells[y0 + j] || cells[y0 + j][x0 + i] === undefined) return
-        cells[y0 + j][x0 + i] = ch === 'o' ? lamp : ch
-        if (ch === 'o') own.push([x0 + i, y0 + j])
+        const k = ch === 'o' ? 0 : '123'.indexOf(ch)
+        cells[y0 + j][x0 + i] = k >= 0 ? lamps[k] ?? '#' : ch === 'k' ? lock ? { lock } : '#' : ch
+        if (lamps[k]) own[k].push([x0 + i, y0 + j])
       }))
-      if (lamp && own.length) { const s = art === 'glow' || art === 'wash' ? [own[1], own[4], own[7]] : [own[Math.floor(own.length / 2)]]; for (const [i, j] of s) bulbs.push({ lamp, i, j, k: 1 / Math.sqrt(s.length) }) }
+      lamps.forEach((lamp, k) => {
+        const mine = own[k], n = art === 'cafe' ? 5 : STRIPS.includes(art) ? 3 : 1
+        if (lamp && mine.length) for (let q = 0; q < n; q++) { const [i, j] = mine[Math.floor(mine.length * (q + .5) / n)]; bulbs.push({ lamp, i, j, k: 1 / Math.sqrt(n) }) }
+      })
     }
   }
   dots(n, (g, w, H, now) => {
@@ -189,11 +204,13 @@ function roomView(parent, h, r) {
       lit = Math.min(1, lit)
       const c = cells[j][i], x = x0 + i * P, y = y0 + j * P
       if (c?.id) dot(g, x, y, 2.7 * Z, c.shown > .5 ? c.color : DIM, c.shown > .5 ? .45 + c.shown / 180 : c.gone ? .28 : .55)
+      else if (c?.lock) dot(g, x, y, 2.7 * Z, c.lock.shut ? SYS : YOU, 1)
+      else if (c === 'p') dot(g, x, y, 2.35 * Z, h.charger.on ? YOU : DIM, h.charger.on ? .9 : .36)
       else if (c === 's') dot(g, x, y, 1.9 * Z, SYS, Math.sin(now / 260 + i * 7.3 + j * 3.1) > -.2 ? .95 : .2)
       else if (c === '#') dot(g, x, y, 2.35 * Z, lit > .06 ? color : DIM, .36 + lit * .5)
       else { dot(g, x, y, (.75 + lit * 1.15) * Z, lit > .03 ? color : DIM, .16 + lit * .74) }
     }
-    if (r.id === 'garage' && h.charger.on && rows > 8) for (let k = 0; k < 3; k++) {
+    if (r.id === 'garage' && h.charger.charging && rows > 8) for (let k = 0; k < 3; k++) {
       const t = calm ? k / 3 : (now / 1400 + k / 3) % 1, a = 2, b = cols - 13, y = y0 + (rows - 7) * P
       dot(g, x0 + (a + (b - a + 3) * t) * P, y - Math.sin(t * Math.PI) * 14 * Z, 2.4 * Z, '#fff', Math.sin(t * Math.PI))
     }
@@ -206,7 +223,7 @@ function roomView(parent, h, r) {
   }
   dimmer(n, h, r.lights, { tap, slide: v => { hot = v; n.classList.toggle('hot', v) } })
   const show = () => {
-    out.textContent = r.id === 'garage' ? !h.ready ? '' : h.charger.on ? 'Charger on' : 'Charger off' : r.id === 'lab' && h.closet && !hot ? 'Closet open' : percent(r.lights)
+    out.textContent = r.id === 'garage' ? !h.ready || !h.charger.entity ? '' : h.charger.charging ? 'Charging' : h.charger.on ? 'On' : 'Off' : r.id === 'entry' && h.closet && !hot ? 'Closet open' : percent(r.lights)
     n.classList.toggle('lit', r.lights.some(l => l.level))
     n.setAttribute('aria-label', `${r.name}, ${out.textContent}`)
   }
@@ -218,7 +235,7 @@ function houseView(app, h) {
   const stars = Array.from({ length: 70 }, (_, i) => [(i * .618) % 1, (i * .377 + .05) % 1, i % 7])
   dots(stage, (g, w, H, now) => {
     const d = new Date(), t = d.getHours() + d.getMinutes() / 60, day = clamp((t - 7) / 10, -1, 2), up = t > 7 && t < 17
-    const bed = stage.querySelector('.r-bed'), off = stage.querySelector('.r-office'), a = bed.offsetLeft, b = off.offsetLeft + off.offsetWidth, base = bed.offsetTop - 5, peak = Math.max(10, base - Math.min(74, (b - a) * .2)), mid = (a + b) / 2
+    const bed = stage.querySelector('.r-bed'), off = stage.querySelector('.r-lab'), a = bed.offsetLeft, b = off.offsetLeft + off.offsetWidth, base = bed.offsetTop - 5, peak = Math.max(10, base - Math.min(74, (b - a) * .2)), mid = (a + b) / 2
     const wet = /rain|pour|snow|hail/.exec(h.weather)?.[0]
     if (!up && !wet) for (const [x, y, k] of stars) dot(g, x * w, y * H, k ? 1 : 1.7, INKISH, .35 + .3 * Math.sin(now / 900 + k * 2))
     const sx = 26 + (w - 52) * (up ? day : ((t + 24 - 17) % 24) / 14), sy = Math.max(22, base * .28) - Math.sin(clamp(up ? day : .5) * Math.PI) * 6
@@ -315,10 +332,10 @@ function padsView(app, h) {
       const a = ART.car, p = Math.min(11, Math.floor(w / 15)), x0 = (w - 13 * p) / 2, y0 = H / 2
       a.forEach((row, j) => [...row].forEach((ch, i) => { if (ch === '#') dot(g, x0 + i * p, y0 + j * p - p, p * .4, DIM, .8) }))
       const m = Math.floor((w - 20) / 9)
-      for (let i = 0; i < m; i++) { const on = h.charger.on && (Math.floor(now / 90) - i) % 9; dot(g, 14 + i * 9, H * .22, h.charger.on && on < 3 && on >= 0 ? 3 : 1.2, h.charger.on ? YOU : DIM, h.charger.on && on < 3 && on >= 0 ? 1 : .4) }
+      for (let i = 0; i < m; i++) { const step = (Math.floor(now / 90) - i) % 9, hot = h.charger.charging && step < 3 && step >= 0; dot(g, 14 + i * 9, H * .22, hot ? 3 : h.charger.on ? 1.8 : 1.2, h.charger.on ? YOU : DIM, hot ? 1 : h.charger.on ? .6 : .4) }
     })
     press(n, () => { h.charge() })
-    updates.push(() => { out.textContent = !h.ready ? '' : h.charger.on ? 'On' : 'Off'; n.setAttribute('aria-pressed', h.charger.on) })
+    updates.push(() => { const c = h.charger; out.textContent = !h.ready ? '' : c.charging ? `Charging ${power(c.watts)}` : !c.on ? 'Off' : c.watts === null ? 'On' : 'On, not charging'; n.classList.toggle('lit', c.charging); n.setAttribute('aria-pressed', h.charger.on) })
   }
   const doorsPad = () => {
     const [n, out] = face('Doors', (g, w, H) => {
@@ -336,7 +353,7 @@ function padsView(app, h) {
     grid.dataset.room = view?.id ?? ''
     if (view) for (const l of view.lights) lightPad(l.name, [l])
     else {
-      for (const id of ['living', 'kitchen', 'office', 'bed', 'yard', 'lab']) { const r = h.rooms.find(r => r.id === id); const list = r.lights.filter(l => !l.gone); if (list.length) lightPad(id === 'lab' ? 'Printer' : r.brief ?? r.name, list, r) }
+      for (const id of ['living', 'kitchen', 'entry', 'bed', 'hall', 'yard', 'lab']) { const r = h.rooms.find(r => r.id === id); const list = r.lights.filter(l => !l.gone); if (list.length) lightPad(id === 'lab' ? 'Printer' : r.brief ?? r.name, list, r) }
       h.zones.forEach(heatPad); if (h.charger.entity) carPad(); h.locks.forEach(lockPad); doorsPad()
     }
     if (!calm) [...grid.children].forEach((n, i) => n.animate([{ opacity: 0, transform: 'scale(.86)' }, { opacity: 1, transform: 'none' }], { duration: 220, delay: i * 18, fill: 'backwards', easing: 'cubic-bezier(.2,.8,.2,1)' }))
@@ -358,7 +375,7 @@ function mixerView(app, h) {
   let last = null, held = false
   const head = el('<header class="mx-top"><div><h1></h1><p></p></div></header>', app)
   dots(head, (g, w, H) => { const t = String(last ? last.level : Math.round(mean(h.lights.filter(l => l.id !== 'x1c')))), p = 7; digits(g, t, w - digitsWidth(t, p), (H - 7 * p) / 2, p, held ? YOU : SYS, .09) })
-  const groups = ['bed', 'office', 'living', 'kitchen', 'yard', 'lab'].map(id => h.rooms.find(r => r.id === id)).filter(r => r.lights.length)
+  const groups = ['bed', 'hall', 'entry', 'living', 'kitchen', 'yard', 'lab'].map(id => h.rooms.find(r => r.id === id)).filter(r => r.lights.length)
   const desk = el('<div class="mx-desk"></div>', app), names = el('<div class="mx-names"></div>', app)
   let geo = []
   const lay = w => {

@@ -5,14 +5,17 @@ import { inventory, nameOf } from './smarthome.js'
 export const WARM = '#ffe0b0'
 // Lamps report every step of a fade, so ignore reports right after a command.
 const HOLD = 4000
-/* The drawing knows these places. Settings name the device behind each one: { house: { desk: 'light.…' } }. */
+// A plugged-in charger draws a few watts while it waits for the car.
+const CHARGING = 100
+/* The drawing knows these places. Settings name the device behind each one: { house: { table: 'light.…' } }. */
 const ROOMS = [
   { id: 'bed', name: 'Bedroom', lamps: ['ceil', 'doorn', 'winn'] },
-  { id: 'office', name: 'Office', lamps: ['desk', 'table', 'wall'] },
-  { id: 'living', name: 'Living room', brief: 'Living', lamps: ['f1', 'couch', 'f2', 'f3', 'tree'] },
+  { id: 'hall', name: 'Hall', lamps: ['tree'] },
+  { id: 'lab', name: 'Lab', lamps: ['x1c'] },
+  { id: 'entry', name: 'Entry', lamps: ['table'] },
+  { id: 'living', name: 'Living room', brief: 'Living', lamps: ['f1', 'f2', 'f3', 'couch'] },
   { id: 'kitchen', name: 'Kitchen', lamps: ['kn', 'ks'] },
   { id: 'garage', name: 'Garage', lamps: [] },
-  { id: 'lab', name: 'Lab', lamps: ['x1c'] },
   { id: 'yard', name: 'Yard', lamps: ['out'] },
 ]
 
@@ -26,7 +29,7 @@ export function createStore(config) {
     ready: false, rooms, lights: rooms.flatMap(r => r.lights),
     zones: [['up', 'Upstairs'], ['down', 'Downstairs']].filter(([id]) => house[id]).map(([id, name]) => ({ id, name, entity: house[id], now: null, to: 70, lo: 60, hi: 80, step: 1, off: false, can: false })),
     locks: [['front', 'Front door'], ['back', 'Back door']].filter(([id]) => house[id]).map(([id, name]) => ({ id, name, entity: house[id], shut: true, state: '', can: false })),
-    charger: { entity: house.charger, on: false, can: false },
+    charger: { entity: house.charger, on: false, can: false, watts: null, charging: false },
     scenes: [], scene: null, doors: [], closet: false, weather: '',
     toast: () => {}, status: () => {},
     rows: () => [...rows.values()],
@@ -72,6 +75,7 @@ export function createStore(config) {
       const c = s.charger
       if (!c.can) return
       c.on = !c.on
+      c.charging = false
       send(c.entity, [[c.on ? 'switch_turn_on' : 'switch_turn_off']])
       s.emit()
     },
@@ -163,6 +167,9 @@ export function createStore(config) {
     s.weather = rows.get(house.weather)?.state ?? ''
     s.doors = s.rows().filter(r => ['door', 'garage_door'].includes(r.device_class))
     s.closet = rows.get(house.closet)?.state === 'on'
+    const power = rows.get(house.power), draw = power ? parseFloat(power.state) * (power.unit_of_measurement === 'kW' ? 1000 : 1) : NaN
+    s.charger.watts = Number.isFinite(draw) ? draw : null
+    s.charger.charging = s.charger.on && draw > CHARGING
     const all = s.rows().filter(r => r.entity_id.startsWith('scene.') && 'scene.activate' in (r.actions ?? {}))
     const when = r => Date.parse(r?.state) || 0
     if (s.scenes.length !== all.length) {
