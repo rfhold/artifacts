@@ -85,7 +85,12 @@ export function printLink({ url, filename }) {
 }
 
 /* Old links to a model, a version or its sheets still work. */
+/* /models/{id}[/releases/{version}][/{view}]. Older links that name an output, drawing or page still open. */
 export function parseRoute(route) {
-  const m = route.match(/^\/models\/([a-z0-9-]+)(?:\/releases\/(\d+\.\d+\.\d+))?(?:\/outputs\/[a-z0-9-]+)?(?:\/(drawing|instructions)(?:\/\d+)?)?\/?$/)
-  return m ? { id: m[1], version: m[2] ?? null, sheets: !!m[3] } : { id: null, version: null, sheets: false }
+  const m = route.match(/^\/models\/([a-z0-9-]+)(?:\/releases\/(\d+\.\d+\.\d+))?(?:\/outputs\/[a-z0-9-]+)?(?:\/(bench|section|sheets|(?:drawing|instructions)(?:\/\d+)?))?\/?$/)
+  if (!m) return { id: null, version: null, view: 'Parts' }
+  return { id: m[1], version: m[2] ?? null, view: !m[3] ? 'Parts' : { bench: 'Bench', section: 'Section' }[m[3]] ?? 'Sheets' }
+}
+export function routeOf({ id, version, view }) {
+  return id ? `/models/${id}${version ? `/releases/${version}` : ''}${view === 'Parts' ? '' : `/${view.toLowerCase()}`}` : '/'
 }

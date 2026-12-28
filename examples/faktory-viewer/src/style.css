@@ -1,7 +1,6 @@
 .fk-head { flex: none; padding: 20px 20px 8px; min-height: 92px }
 .fk-head > div { min-width: 0 }
-.fk-model { display: block; min-height: 24px; max-width: 100%; text-align: left; font-size: 14px; color: var(--muted); overflow: hidden; text-overflow: ellipsis }
-.fk-model:not(:disabled):hover { color: var(--ink) } .fk-model:disabled { cursor: default }
+.fk-model { min-height: 24px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere }
 .app h1 { font: 30px/1.2 DotDisplay; color: var(--you); overflow-wrap: anywhere }
 .app .fk-head h1.bad, small.bad { color: var(--bad) }
 .fk-stage { position: relative; display: block; min-width: 0; min-height: 0; overflow: hidden; cursor: grab }
@@ -48,7 +47,7 @@
 .sheet li:not(.none) > .name { padding: 10px 12px } .sheet li b { color: var(--sys); font-weight: 500 }
 .fk-row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding: 0 12px; border-radius: 10px; text-align: left; text-decoration: none; color: inherit } .fk-row:hover { background: var(--plate) } .fk-row small { color: var(--sys); font-size: 13px } .sheet .fk-row.on .name { color: var(--you) }
 @container (min-width: 760px) {
-  .fk-head { position: absolute; z-index: 1; left: 0; right: 0; padding: 30px 40px 0; pointer-events: none } .fk-head button:not(:disabled) { pointer-events: auto } .app .fk-head h1 { font-size: 44px } .fk-model { font-size: 16px }
+  .fk-head { position: absolute; z-index: 1; left: 0; right: 0; padding: 30px 40px 0; pointer-events: none } .fk-head button { pointer-events: auto } .app .fk-head h1 { font-size: 44px } .fk-model { font-size: 16px }
   .fb .fk-stage { margin-right: 380px } .fb-side > .fb-line { flex: none } .fb-side { position: absolute; right: 0; top: 0; bottom: 84px; width: 380px; padding: 40px 20px 0 20px; border-left: 1px solid var(--hair); display: flex; flex-direction: column }
   .fb .adder { position: absolute; right: 0; bottom: 0; width: 340px; margin: 0 20px 20px }
   .fb .fk-head { right: 380px }

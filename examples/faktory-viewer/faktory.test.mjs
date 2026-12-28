@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bytes, call, cover, currentOutline, json, parseRoute, pieces, printLink, sizeText, stepsOf } from './src/faktory.js'
+import { bytes, call, cover, currentOutline, json, parseRoute, pieces, printLink, routeOf, sizeText, stepsOf } from './src/faktory.js'
 
 const signal = new AbortController().signal
 const uri = 'faktory://models'
@@ -61,8 +61,16 @@ test('only a signed download page opens', () => {
   for (const url of ['http://f.example/print?token=a', 'https://u:p@f.example/print', 'https://f.example/other', 'javascript:alert(1)']) assert.throws(() => printLink({ url }))
 })
 
+test('an address keeps the model, version and view', () => {
+  for (const at of [
+    { id: null, version: null, view: 'Parts' }, { id: 'a-b', version: null, view: 'Parts' },
+    { id: 'a-b', version: null, view: 'Bench' }, { id: 'a-b', version: '1.2.0', view: 'Section' }, { id: 'sheets', version: null, view: 'Sheets' },
+  ]) assert.deepEqual(parseRoute(routeOf(at)), at)
+  assert.equal(routeOf({ id: 'a-b', version: '1.2.0', view: 'Sheets' }), '/models/a-b/releases/1.2.0/sheets')
+})
+
 test('old links still open their model, version and sheets', () => {
-  assert.deepEqual(parseRoute('/models/a-b/releases/1.2.0/outputs/lid/instructions/3'), { id: 'a-b', version: '1.2.0', sheets: true })
-  assert.deepEqual(parseRoute('/models/a-b'), { id: 'a-b', version: null, sheets: false })
+  assert.deepEqual(parseRoute('/models/a-b/releases/1.2.0/outputs/lid/instructions/3'), { id: 'a-b', version: '1.2.0', view: 'Sheets' })
+  assert.deepEqual(parseRoute('/models/a-b/drawing'), { id: 'a-b', version: null, view: 'Sheets' })
   assert.equal(parseRoute('/else').id, null)
 })

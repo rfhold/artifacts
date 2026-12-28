@@ -11,25 +11,27 @@ export function createStore() {
   const subs = new Set(), life = new AbortController(), shapes = new Map(), details = new Map()
   let reading, again = false, live, soon
   const server = () => mcp.server('faktory')
-  const route = F.parseRoute(navigation.current())
   const s = {
-    ready: false, models: [], work: [], id: route.id, version: route.version, steps: [], requests: [], bench: null,
+    ready: false, models: [], work: [], ...F.parseRoute(navigation.current()), steps: [], requests: [], scroll: 0,
     toast: () => {}, status: () => {},
     on(f) { subs.add(f); return () => subs.delete(f) },
-    emit: () => [...subs].forEach(f => f()),
+    emit: () => [...subs].forEach(f => subs.has(f) && f()),
     signal: life.signal,
+    keep: top => { s.scroll = top },
     model: id => s.models.find(m => m.id === id),
     cover: F.cover,
     get busy() { return s.work.find(w => w.state === 'building') ?? s.work.find(w => w.draft && Date.now() - Date.parse(w.updated_at) < RECENT) },
-    choose(id, version = null) {
-      s.id = id
-      s.version = version
-      if (id) follow(id)
-      navigation.replace(id ? `/models/${encodeURIComponent(id)}${version ? `/releases/${version}` : ''}` : '/')
-      s.emit()
-      void refresh()
+    workOn: id => s.work.find(w => w.model_id === id),
+    /* Saved models, then the ones that exist only as work. */
+    get shelf() { return [...s.models, ...s.work.filter(w => !s.model(w.model_id)).map(w => ({ id: w.model_id, name: w.name ?? F.label(w.model_id) }))] },
+    /* Opening a model or the shelf adds a step to go back to. Another view or version of the same model does not. */
+    go(next) {
+      const to = { id: s.id, version: s.version, view: s.view, ...next }, same = to.id === s.id
+      navigation[same ? 'replace' : 'push'](F.routeOf(to))
+      if (F.routeOf(to) !== F.routeOf(s)) move(to)
     },
-    look(id) { if (s.model(id)) s.choose(id); else { s.id = s.version = null; follow(id); s.emit(); void refresh() } },
+    open(id) { s.go({ id, version: null, view: !s.model(id)?.current_successful_source_revision || s.workOn(id)?.state === 'building' ? 'Bench' : 'Parts' }) },
+    home: () => s.go({ id: null, version: null, view: 'Parts' }),
     /* The outputs, pages and links of one model or version. */
     async outline(id, version) {
       const model = s.model(id), key = `${id} ${version ?? model?.current_successful_source_revision}`
@@ -41,14 +43,12 @@ export function createStore() {
       }
       return details.get(key)
     },
-    /* The model Section and Sheets look at. */
-    get focus() { return s.id ?? s.bench ?? s.models[0]?.id ?? null },
-    nameOf: id => s.model(id)?.name ?? s.work.find(w => w.model_id === id)?.name ?? F.label(id ?? ''),
+    nameOf: id => s.model(id)?.name ?? s.workOn(id)?.name ?? F.label(id ?? ''),
     /* The chosen version, else the last good build, else the last good step of an unsaved model. */
     async latest(id) {
       const version = id === s.id ? s.version : null
       if (version || s.model(id)?.current_successful_source_revision) return s.outline(id, version)
-      const steps = id === s.bench ? s.steps : F.stepsOf(await F.json(server(), F.workUri(id), life.signal))
+      const steps = id === s.id && s.steps.length ? s.steps : F.stepsOf(await F.json(server(), F.workUri(id), life.signal))
       return { name: s.nameOf(id), pages: [], pdf: null, printSet: null, outputs: steps.findLast(step => step.outputs?.length)?.outputs ?? [] }
     },
     image: async uri => F.image(server(), uri, life.signal),
@@ -87,7 +87,13 @@ export function createStore() {
     },
     start, close: () => life.abort(),
   }
-  const follow = id => { if (s.bench !== id) { s.bench = id; s.steps = []; s.requests = [] } }
+  function move({ id, version, view }) {
+    const other = id !== s.id
+    if (other) { s.steps = []; s.requests = [] }
+    Object.assign(s, { id, version, view })
+    s.emit()
+    if (other) void refresh()
+  }
 
   async function load() {
     try {
@@ -98,14 +104,14 @@ export function createStore() {
         const [{ models }, { work = [] }] = await Promise.all([F.json(server(), F.ROOT, life.signal), F.json(server(), 'faktory://work', life.signal).catch(() => ({}))])
         s.models = models.map(m => m.model).sort((a, b) => (b.updated_at?.seconds ?? 0) - (a.updated_at?.seconds ?? 0))
         s.work = work
-        if (s.id && !s.model(s.id)) { s.id = null; s.version = null }
-        // A model that was never saved exists only as work.
-        if (!s.model(s.bench) && !work.some(w => w.model_id === s.bench)) s.bench = null
-        if (!s.bench) follow(s.id ?? s.busy?.model_id ?? work[0]?.model_id ?? null)
-        const id = s.bench
+        if (s.id && !s.model(s.id) && !s.workOn(s.id)) {
+          Object.assign(s, { id: null, version: null, view: 'Parts' })
+          navigation.replace('/')
+        }
+        const id = s.id
         if (id) {
           const [now, asked] = await Promise.allSettled([F.json(server(), F.workUri(id), life.signal), F.json(server(), F.requestsUri(id), life.signal)])
-          if (id !== s.bench) { again = true; continue }
+          if (id !== s.id) { again = true; continue }
           if (now.status === 'fulfilled') s.steps = F.stepsOf(now.value)
           if (asked.status === 'fulfilled') s.requests = asked.value.requests.filter(r => !r.done_at)
         }
@@ -135,7 +141,6 @@ export function createStore() {
         alive()
         if (method === 'notifications/events/terminated') break
         const data = params?.data
-        if (data?.kind === 'work' && data.state === 'building') follow(data.model_id)
         if (method === 'notifications/events/active' || params?.truncated || data) { clearTimeout(soon); soon = setTimeout(refresh, 80) }
       }
     } catch { /* The next refresh opens a new stream. */ }
@@ -153,12 +158,12 @@ export function createStore() {
     }
     document.addEventListener('visibilitychange', wake)
     const off = navigation.subscribe(next => {
-      const { id, version } = F.parseRoute(next)
-      if (id !== s.id || version !== s.version) { s.id = id; s.version = version; if (id) follow(id); s.emit() }
+      const to = F.parseRoute(next)
+      if (F.routeOf(to) !== F.routeOf(s)) move(to)
     })
     const poll = setInterval(refresh, 20000)
     life.signal.addEventListener('abort', () => { clearInterval(poll); clearTimeout(soon); off(); document.removeEventListener('visibilitychange', wake) })
     void refresh()
   }
-  return Object.assign(s, { sheets: route.sheets, refresh })
+  return Object.assign(s, { refresh })
 }

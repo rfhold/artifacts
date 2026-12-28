@@ -3,53 +3,71 @@ import { el, esc, sheet, stage } from 'shell:dots'
 import { createScene } from 'shell:geometry'
 import { label } from './faktory.js'
 import { createStore } from './store.js'
-import views from './views.js'
+import views, { wall } from './views.js'
 
 const QUIET = 20000
 
 export function mount(root) {
-  const s = createStore()
-  let shown, picked = false, touched = 0
-  s.pick = () => pick(root, s)
+  const s = createStore(), life = new AbortController()
+  let shown, home = false, touched = 0, tapped = false
+  try { createScene(document.createElement('div')) } catch { s.flat = true }
   s.more = () => more(root, s)
-  try { createScene(document.createElement('div')) }
-  catch { el('<p class="fk-none">This browser cannot draw 3D</p>', root); return () => root.replaceChildren() }
-  const list = views.map(v => ({ ...v, run(app, store) { shown = v.name; v.run(app, store) } }))
-  const { bar, show } = stage(root, s, list, { recall: async () => s.sheets ? 'Sheets' : 'Shelf', remember: () => { picked = true } })
-  bar.action('Versions, files and requests', 'M4 7h16M4 12h16M4 17h10', s.more)
-  const touch = () => { touched = Date.now() }
-  root.addEventListener('pointerdown', touch, true)
-  // Bench opens by itself while something is being made, unless someone is using another view.
+  const list = views.map(v => ({ ...v, run(app, store) {
+    home = !s.id
+    shown = home ? null : v.name
+    frame()
+    if (home) wall(app, store)
+    else if (s.flat && v.solid) el('<p class="fk-none">This browser cannot draw 3D. Sheets still work.</p>', app)
+    else v.run(app, store)
+  } }))
+  const { bar, show } = stage(root, s, list, { recall: async () => s.view, remember: (_, view) => {
+    if (!s.id) return
+    // The bar shows the view itself after this.
+    tapped = true
+    s.go({ view })
+    tapped = false
+  } })
+  const tabs = bar.node.firstElementChild
+  const menu = bar.action('Versions, files and requests', 'M4 7h16M4 12h16M4 17h10', s.more)
+  const back = bar.action('All models', 'M14.5 5l-7 7 7 7', s.home)
+  bar.node.prepend(back)
+  function frame() {
+    back.hidden = tabs.hidden = home
+    menu.hidden = home && !standalone()
+    menu.title = home ? 'More' : 'Versions, files and requests'
+    menu.setAttribute('aria-label', menu.title)
+  }
+  // This listener comes first, so a view never hears about a model it is leaving.
+  s.on(() => { if (!tapped && (s.id ? s.view : null) !== shown) show(views.findIndex(v => v.name === s.view)) })
+  root.addEventListener('pointerdown', () => { touched = Date.now() }, { capture: true, signal: life.signal })
+  addEventListener('keydown', e => { if (e.key === 'Escape' && s.id && !root.querySelector('.sheet') && !e.target.closest?.('input')) s.home() }, { capture: true, signal: life.signal })
+  // The shelf turns into the bench by itself once per piece of work, unless someone is using it.
+  let followed
   s.on(() => {
-    if (!s.busy) { picked = false; return }
-    if (shown === 'Shelf' && !picked && !s.id && Date.now() - touched > QUIET && !root.querySelector('.sheet')) show(0)
+    const id = s.busy?.model_id
+    if (id === followed) return
+    if (id && !home) followed = id
+    else if (id && Date.now() - touched > QUIET && !root.querySelector('.sheet')) { followed = id; s.go({ id, version: null, view: 'Bench' }) }
+    else if (!id) followed = undefined
   })
   s.start()
-  return () => { s.close(); root.replaceChildren() }
-}
-
-function pick(root, s) {
-  const { body, close } = sheet(root, s, 'Models'), ul = el('<ul></ul>', body)
-  const ids = [...new Set([...s.work.map(w => w.model_id), ...s.models.map(m => m.id)])]
-  for (const id of ids) {
-    const w = s.work.find(w => w.model_id === id), note = w?.state === 'building' ? 'Building' : w?.draft ? 'Being worked on' : ''
-    const li = el(`<li><button class="fk-row${id === s.focus ? ' on' : ''}"><span class="name">${esc(s.nameOf(id))}</span><small>${note}</small></button></li>`, ul)
-    li.firstElementChild.onclick = () => { close(); s.look(id) }
-  }
-  if (!ids.length) el('<li class="none">No models yet</li>', ul)
+  return () => { life.abort(); s.close(); root.replaceChildren() }
 }
 
 function more(root, s) {
-  const id = s.focus
-  if (!id) return pick(root, s)
-  const { body, foot, closed, close } = sheet(root, s, s.nameOf(id))
+  const { id } = s
+  const { body, foot, closed, close } = sheet(root, s, id ? s.nameOf(id) : 'Faktory')
+  if (standalone()) el('<button>Sign out on this device</button>', foot).onclick = async () => {
+    try { await disconnect(); location.replace('/') } catch (e) { s.toast(e.message) }
+  }
+  if (!id) return
   const [asked, versions, files] = ['asked', 'versions', 'files'].map(() => el('<section></section>', body))
   let open = true
   const off = s.on(() => requests())
   closed(() => { open = false; off() })
   function requests() {
     asked.replaceChildren()
-    if (id !== s.bench || !s.requests.length) return
+    if (id !== s.id || !s.requests.length) return
     el('<h3>Waiting to be changed</h3>', asked)
     const ul = el('<ul></ul>', asked)
     for (const r of s.requests) {
@@ -61,10 +79,10 @@ function more(root, s) {
   if (s.model(id)) s.releases(id).then(list => {
     if (!open || !list.length) return
     el('<h3>Versions</h3>', versions)
-    const ul = el('<ul></ul>', versions), now = id === s.id ? s.version : null
+    const ul = el('<ul></ul>', versions), now = s.version
     for (const version of [null, ...list.map(r => r.version)]) {
       const li = el(`<li><button class="fk-row${version === now ? ' on' : ''}"><span class="name">${version ?? 'Newest'}</span></button></li>`, ul)
-      li.firstElementChild.onclick = () => { close(); s.choose(id, version) }
+      li.firstElementChild.onclick = () => { close(); s.go({ version }) }
     }
   }).catch(() => {})
   s.latest(id).then(async o => {
@@ -84,8 +102,4 @@ function more(root, s) {
       if (url) el(`<li><a class="fk-row" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="name">${esc(p.name)}</span><small>${p.uri === o.printSet ? 'ZIP' : 'STL'}</small></a></li>`, ul)
     }
   }).catch(() => {})
-  el('<button>All models</button>', foot).onclick = () => { close(); pick(root, s) }
-  if (standalone()) el('<button>Sign out on this device</button>', foot).onclick = async () => {
-    try { await disconnect(); location.replace('/') } catch (e) { s.toast(e.message) }
-  }
 }

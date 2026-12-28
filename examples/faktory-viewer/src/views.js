@@ -3,9 +3,8 @@ import { boxOf, createScene, footprint, pullApart, sameShape } from 'shell:geome
 import { label, mm, plural, sizeText } from './faktory.js'
 
 const BED = 256
-const head = (app, s, cls = '') => {
-  const node = el(`<header class="fk-head ${cls}"><div><button class="fk-model"></button><h1></h1></div></header>`, app), [sub, title] = node.firstElementChild.children
-  sub.onclick = () => s.pick()
+const head = (app, cls = '') => {
+  const node = el(`<header class="fk-head ${cls}"><div><p class="fk-model"></p><h1></h1></div></header>`, app), [sub, title] = node.firstElementChild.children
   return { node, sub, title }
 }
 const lookFrom = parts => { const { min, max } = boxOf(parts); return max[0] - min[0] < max[2] - min[2] ? 1 : .7 }
@@ -52,7 +51,7 @@ function rail(parent, name, { count, at, go, bad = () => false, busy = () => fal
 /* Bench: watch a part being made, step back, and point at what to change. */
 function bench(app, s) {
   app.classList.add('fb')
-  const { sub, title } = head(app, s), stage = el('<div class="fk-stage"></div>', app)
+  const { sub, title } = head(app), stage = el('<div class="fk-stage"></div>', app)
   const S = createScene(stage, { yaw: .75, pitch: .5, fit: .96 }), tag = el('<output class="fk-tag" hidden></output>', stage)
   const side = el('<div class="fb-side"><div class="fb-say"><p></p><code hidden></code><button class="plain" hidden></button></div><ol></ol></div>', app), [say, list] = side.children, [more, code, waiting] = say.children
   const ask = el('<form class="adder"><button type="button" class="fb-chip" hidden></button><input aria-label="What should change?" placeholder="What should change?" autocomplete="off" maxlength="2000" enterkeyhint="send"></form>', app), [chip, input] = ask.children
@@ -106,10 +105,10 @@ function bench(app, s) {
   }
   function draw() {
     const i = place(), t = steps[i]
-    sub.textContent = model ? s.nameOf(model) : 'Bench'
+    sub.textContent = s.nameOf(model)
     title.textContent = t ? t.text : s.ready ? 'Nothing here yet' : 'Opening the bench'
     title.classList.toggle('bad', !!t?.fail)
-    more.textContent = !t ? s.ready ? 'Ask for something and watch it being made here.' : '' : gone && !t.fail ? 'The shape of this step is no longer kept.' : t.more
+    more.textContent = !t ? s.ready ? 'Nothing has been built for this one yet.' : '' : gone && !t.fail ? 'The shape of this step is no longer kept.' : t.more
     code.textContent = t?.code ?? ''
     code.hidden = !t?.code
     waiting.hidden = !s.requests.length
@@ -120,13 +119,13 @@ function bench(app, s) {
     if (t) void picture(i)
   }
   function update() {
-    if (model !== s.bench) { model = s.bench; at = null; saved = null; drawn = null; turn++; S.set({}); point(null) }
+    if (model !== s.id) { model = s.id; at = null; saved = null; drawn = null; turn++; S.set({}); point(null) }
     if (s.steps.length) steps = s.steps
     else {
       steps = saved ? [saved] : []
       const mine = model
       if (mine) s.latest(mine).then(o => {
-        if (mine !== s.bench || s.steps.length || !o.outputs.length || saved?.outputs === o.outputs) return
+        if (mine !== s.id || s.steps.length || !o.outputs.length || saved?.outputs === o.outputs) return
         saved = { id: 'saved', text: 'As saved', more: 'Nothing is being built right now. Tap a part and say what to change.', outputs: o.outputs }
         steps = [saved]
         draw()
@@ -160,14 +159,12 @@ function bench(app, s) {
   update()
 }
 
-/* Shelf: every model as an object. Pull one apart, then lay a part on the printer. */
+/* Shelf: every model as an object, and the way into each one. */
 const COUNT = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve']
 const making = m => ['PENDING', 'RENDERING'].includes(m.render_state)
-function shelf(app, s) {
+export function wall(app, s) {
   app.classList.add('fs')
-  const { node, sub, title } = head(app, s, 'fs-head'), back = el('<button class="plain">All models</button>', node)
-  const wall = el('<div class="fs-wall"></div>', app), page = el('<div class="fs-open" hidden><div class="fk-stage"></div><div class="fs-low"></div></div>', app), [stage, low] = page.children
-  let open, S, parts = {}, away = {}, o = null, part = null, trouble = '', turn = 0, painted
+  const { sub, title } = head(app), wall = el('<div class="fs-wall"></div>', app)
 
   /* Pictures load one at a time, and only for tiles on screen. */
   const queue = []
@@ -180,7 +177,7 @@ function shelf(app, s) {
   }
   const seen = new IntersectionObserver(list => { for (const e of list) if (e.isIntersecting) { e.target.near = true; load(e.target) } })
   function load(tile) {
-    if (!tile.near || !tile.outputs?.length || tile.asked === tile.revision) return
+    if (s.flat || !tile.near || !tile.outputs?.length || tile.asked === tile.revision) return
     tile.asked = tile.revision
     queue.push(async () => {
       const { revision } = tile
@@ -202,21 +199,40 @@ function shelf(app, s) {
     const b = el('<button class="fs-tile"><span class="fk-stage"></span><span class="fs-what"><b></b><small></small></span></button>')
     b.onpointerenter = () => { if (b.scene && !calm) { b.scene.spin = .5; b.scene.touch() } }
     b.onpointerleave = () => { if (b.scene) { b.scene.spin = 0; b.scene.yaw = b.turned; b.scene.touch() } }
-    b.onclick = () => s.choose(m.id)
+    b.onclick = () => s.open(m.id)
     seen.observe(b)
     return b
   }, (b, m) => {
     b.revision = m.current_successful_source_revision
     b.outputs = s.cover(m)
     b.words = () => {
-      const small = b.querySelector('small'), bad = m.render_state === 'FAILED'
+      const small = b.querySelector('small'), bad = m.render_state === 'FAILED', w = s.workOn(m.id)
       b.querySelector('b').textContent = m.name
-      small.textContent = bad ? 'Last build failed' : making(m) ? 'Building' : b.count ? plural(b.count, 'part') : ''
+      small.textContent = bad ? 'Last build failed' : making(m) || w?.state === 'building' ? 'Building' : w?.draft ? 'Being worked on' : b.count ? plural(b.count, 'part') : ''
       small.classList.toggle('bad', bad)
     }
     b.words()
     load(b)
   })
+
+  let placed = false
+  wall.onscroll = () => { s.keep(wall.scrollTop) }
+  s.on(update)
+  function update() {
+    const list = s.shelf, n = list.length, bad = s.models.filter(m => m.render_state === 'FAILED').length
+    tiles(list)
+    title.textContent = !s.ready ? 'Opening the shelf' : n ? `${COUNT[n] ?? n} model${n === 1 ? '' : 's'}` : 'No models yet'
+    sub.textContent = !s.ready ? '' : !n ? 'Ask for one and it appears here' : bad ? `${bad} did not build` : s.models.some(making) ? 'One is being built' : 'Everything builds'
+    if (n && !placed) { placed = true; wall.scrollTop = s.scroll }
+  }
+  update()
+}
+
+/* Parts: pull a model apart, then lay a part on the printer. */
+function parts(app, s) {
+  app.classList.add('fs')
+  const { sub, title } = head(app), page = el('<div class="fs-open"><div class="fk-stage"></div><div class="fs-low"></div></div>', app), [stage, low] = page.children
+  let S, parts = {}, away = {}, o = null, part = null, trouble = '', turn = 0, painted
 
   async function enter(id, version) {
     const mine = ++turn
@@ -240,7 +256,7 @@ function shelf(app, s) {
       if (Object.keys(parts).length > 1) setTimeout(() => { if (mine === turn && !part && !S.pull) { S.pull = .55; S.touch(); draw() } }, quick ? 200 : 1500)
     }
     try {
-      const found = await s.outline(id, version)
+      const found = await s.latest(id)
       if (mine !== turn) return
       o = found
       if (!o.outputs.length) { trouble = 'No finished build yet'; return draw() }
@@ -256,21 +272,11 @@ function shelf(app, s) {
   }
   const printed = id => o?.outputs.find(v => v.id === id && v.print)
   function draw() {
-    const m = s.model(open)
-    back.hidden = !open
-    page.hidden = !open
-    wall.hidden = !!open
-    sub.disabled = !open
-    if (!open) {
-      const bad = s.models.filter(m => m.render_state === 'FAILED').length, n = s.models.length
-      title.textContent = !s.ready ? 'Opening the shelf' : n ? `${COUNT[n] ?? n} model${n === 1 ? '' : 's'}` : 'No models yet'
-      sub.textContent = !s.ready ? '' : !n ? 'Ask for one and it appears here' : bad ? `${bad} did not build` : s.models.some(making) ? 'One is being built' : 'Everything builds'
-      return
-    }
+    const m = s.model(s.id)
     const n = Object.keys(parts).length
-    title.textContent = part ? label(part) : m?.name ?? s.nameOf(open)
+    title.textContent = part ? label(part) : s.nameOf(s.id)
     sub.textContent = part ? m?.name : trouble || (s.version ? `Version ${s.version}` : m?.render_state === 'FAILED' ? 'The newest change did not build. This is the last good one.' : n ? plural(n, 'part') : 'Loading')
-    const key = `${open} ${s.version} ${part} ${Object.keys(parts)} ${!!o}`
+    const key = `${s.id} ${s.version} ${part} ${Object.keys(parts)} ${!!o}`
     if (key === painted) return
     painted = key
     low.replaceChildren()
@@ -323,13 +329,11 @@ function shelf(app, s) {
     }
     all()
   }
-  back.onclick = () => s.choose(null)
   let was
   s.on(update)
   function update() {
-    tiles(s.models)
-    const id = s.ready && s.model(s.id) ? s.id : null, now = id && `${id} ${s.version} ${s.model(id).current_successful_source_revision}`
-    if (now !== was) { was = now; open = id; painted = null; if (id) void enter(id, s.version); else { turn++; S?.set({}) } }
+    const now = s.ready && `${s.id} ${s.version} ${s.model(s.id)?.current_successful_source_revision}`
+    if (now && now !== was) { was = now; painted = null; void enter(s.id, s.version) }
     draw()
   }
   update()
@@ -339,7 +343,7 @@ function shelf(app, s) {
 const AXIS = { x: ['Side to side', 0], z: ['Front to back', 2], y: ['Top to bottom', 1] }
 function section(app, s) {
   app.classList.add('fc')
-  const { node, sub, title } = head(app, s, 'fs-head'), turnTo = el('<button class="plain"></button>', node), stage = el('<div class="fk-stage"></div>', app)
+  const { node, sub, title } = head(app, 'fs-head'), turnTo = el('<button class="plain"></button>', node), stage = el('<div class="fk-stage"></div>', app)
   const S = createScene(stage, { yaw: .95, pitch: .3, fit: .98 }), off = new Set(), N = 60, sum = new Float32Array(N)
   let parts = {}, box = boxOf({}), pts = [], cut = .56, axis = 'x', was, turn = 0, words = 'Loading'
   const low = el('<div class="fc-low"></div>', app), i = () => AXIS[axis][1], long = () => box.max[i()] - box.min[i()]
@@ -381,7 +385,7 @@ function section(app, s) {
     const any = Object.keys(parts).length > 0, at = Math.round(cut * long())
     turnTo.hidden = !any
     turnTo.textContent = AXIS[axis][0]
-    sub.textContent = s.nameOf(s.focus) || 'Section'
+    sub.textContent = s.nameOf(s.id) || 'Section'
     if (!any) title.textContent = words
     else if (pts.length === 2) {
       const [a, b] = pts.map(p => p.point), [from, to] = pts.map(p => label(p.id))
@@ -425,7 +429,7 @@ function section(app, s) {
   orbit(S, { tap: v => { const hit = S.pick(v.x, v.y); pts = !hit ? [] : pts.length === 1 ? [pts[0], hit] : [hit]; draw() } })
   s.on(update)
   function update() {
-    const id = s.focus, now = `${id} ${s.version} ${s.model(id)?.current_successful_source_revision ?? s.steps.length}`
+    const id = s.id, now = `${id} ${s.version} ${s.model(id)?.current_successful_source_revision ?? s.steps.length}`
     if (!s.ready) return draw()
     if (now !== was) {
       const mine = ++turn
@@ -446,11 +450,11 @@ function section(app, s) {
 /* Sheets: building instructions first, then the drawings. */
 function sheets(app, s) {
   app.classList.add('fn')
-  const { sub, title } = head(app, s), scroller = el('<div class="fn-pages"></div>', app), low = el('<div class="fn-low"></div>', app)
+  const { sub, title } = head(app), scroller = el('<div class="fn-pages"></div>', app), low = el('<div class="fn-low"></div>', app)
   let pages = [], at = 0, was, turn = 0, words = 'Loading'
   const line = rail(low, 'Pages', { count: () => pages.length, at: () => at, go: i => scroller.children[i]?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' }) })
   function draw() {
-    sub.textContent = s.nameOf(s.focus) || 'Sheets'
+    sub.textContent = s.nameOf(s.id) || 'Sheets'
     title.textContent = pages[at]?.name ?? words
     line(pages[at]?.name ?? '')
     for (const k of [at, at + 1, at - 1]) void fill(k)
@@ -480,7 +484,7 @@ function sheets(app, s) {
   }
   s.on(update)
   function update() {
-    const id = s.focus, now = `${id} ${s.version} ${s.model(id)?.current_successful_source_revision}`
+    const id = s.id, now = `${id} ${s.version} ${s.model(id)?.current_successful_source_revision}`
     if (!s.ready) return draw()
     if (now !== was) {
       const mine = ++turn
@@ -497,8 +501,8 @@ function sheets(app, s) {
 
 const G = '#797d85'
 export default [
-  { name: 'Bench', run: bench, icon: `<path d="M512 188 792 350 512 512 232 350Z" fill="${YOU}"/><path d="M216 404 484 560V844L216 688Z" fill="${SYS}"/>${[[600, 620], [700, 562], [800, 504], [600, 730], [700, 672], [800, 614]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="34" fill="${G}"/>`).join('')}` },
-  { name: 'Shelf', run: shelf, icon: `<path d="M512 170 800 300 512 430 224 300Z" fill="${YOU}"/><path d="M512 400 800 530 512 660 224 530Z" fill="${SYS}" stroke="#000" stroke-width="36" paint-order="stroke"/><path d="M512 630 800 760 512 890 224 760Z" fill="${G}" stroke="#000" stroke-width="36" paint-order="stroke"/>` },
-  { name: 'Section', run: section, icon: `<path d="M216 260h270v504H216a40 40 0 0 1-40-40V300a40 40 0 0 1 40-40Z" fill="${YOU}"/><rect x="262" y="400" width="224" height="224" fill="#000"/><rect x="330" y="466" width="156" height="92" fill="${SYS}"/><rect x="512" y="180" width="44" height="664" rx="22" fill="${BAD}"/>${[640, 740, 840].flatMap(x => [312, 412, 512, 612, 712].map(y => `<circle cx="${x}" cy="${y}" r="26" fill="${G}"/>`)).join('')}` },
+  { name: 'Parts', solid: true, run: parts, icon: `<path d="M512 170 800 300 512 430 224 300Z" fill="${YOU}"/><path d="M512 400 800 530 512 660 224 530Z" fill="${SYS}" stroke="#000" stroke-width="36" paint-order="stroke"/><path d="M512 630 800 760 512 890 224 760Z" fill="${G}" stroke="#000" stroke-width="36" paint-order="stroke"/>` },
+  { name: 'Bench', solid: true, run: bench, icon: `<path d="M512 188 792 350 512 512 232 350Z" fill="${YOU}"/><path d="M216 404 484 560V844L216 688Z" fill="${SYS}"/>${[[600, 620], [700, 562], [800, 504], [600, 730], [700, 672], [800, 614]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="34" fill="${G}"/>`).join('')}` },
+  { name: 'Section', solid: true, run: section, icon: `<path d="M216 260h270v504H216a40 40 0 0 1-40-40V300a40 40 0 0 1 40-40Z" fill="${YOU}"/><rect x="262" y="400" width="224" height="224" fill="#000"/><rect x="330" y="466" width="156" height="92" fill="${SYS}"/><rect x="512" y="180" width="44" height="664" rx="22" fill="${BAD}"/>${[640, 740, 840].flatMap(x => [312, 412, 512, 612, 712].map(y => `<circle cx="${x}" cy="${y}" r="26" fill="${G}"/>`)).join('')}` },
   { name: 'Sheets', run: sheets, icon: `<path d="M300 184h330l158 158v498H300a44 44 0 0 1-44-44V228a44 44 0 0 1 44-44Z" fill="${YOU}"/><path d="M630 184 788 342H630Z" fill="${G}"/><path d="M522 420 664 502 522 584 380 502Z" fill="${SYS}" stroke="#000" stroke-width="20"/><rect x="380" y="668" width="284" height="44" rx="22" fill="#000"/>` },
 ]
