@@ -50,8 +50,19 @@ pub async fn blob_allowed(
 }
 
 pub async fn allowed(db: &PgPool, kind: &str, id: Uuid, right: &str) -> Result<(), Status> {
+    allowed_for(db, &actor(), kind, id, right).await
+}
+
+/// For streams, which outlive the request that knew its actor.
+pub async fn allowed_for(
+    db: &PgPool,
+    actor: &str,
+    kind: &str,
+    id: Uuid,
+    right: &str,
+) -> Result<(), Status> {
     if sqlx::query_scalar::<_,bool>("SELECT can_access(principal,acl,$4,$5) FROM documents WHERE owner_id=$1 AND kind=$2 AND id=$3")
-        .bind(OWNER).bind(kind).bind(id).bind(actor()).bind(right).fetch_optional(db).await.map_err(internal)?.unwrap_or(false){
+        .bind(OWNER).bind(kind).bind(id).bind(actor).bind(right).fetch_optional(db).await.map_err(internal)?.unwrap_or(false){
         Ok(())
     } else {Err(Status::permission_denied("Access denied"))}
 }

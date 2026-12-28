@@ -1,4 +1,4 @@
-use crate::{Storage, access::as_actor, authorization::bearer, catalog};
+use crate::{Storage, access::as_actor, authorization::bearer, catalog, sessions};
 use axum::http::request::Parts;
 use futures::StreamExt;
 use rmcp::{
@@ -62,6 +62,7 @@ impl Agent {
             "tools/list" | "resources/list" | "resources/templates/list" => return Ok(()),
             "tools/call" => params["name"].as_str().and_then(scope::tool),
             "resources/read" => params["uri"].as_str().and_then(scope::resource),
+            "events/stream" if params["name"] == sessions::EVENT => Some("artifacts:read"),
             "events/list" | "events/stream" => Some("stores:read"),
             _ => None,
         };
@@ -191,7 +192,11 @@ impl ServerHandler for Artifacts {
         params: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        self.dispatch::<CallToolResult>(&ctx, "tools/call", json!(params))
+        let mut call = json!(params);
+        if let Some(id) = ctx.meta.0.get(management::SESSION) {
+            call["_meta"][management::SESSION] = id.clone();
+        }
+        self.dispatch::<CallToolResult>(&ctx, "tools/call", call)
             .await
             .map(Into::into)
     }
@@ -237,9 +242,12 @@ impl ServerHandler for Artifacts {
             let params = request.params.unwrap_or_default();
             agent.authorize("events/stream", &params)?;
             return as_actor(agent.actor.clone(), async {
-                let mut stream = crate::events::stream(&self.storage, params)
-                    .await
-                    .map_err(error)?;
+                let mut stream = if params["name"] == sessions::EVENT {
+                    sessions::stream(&self.storage, params).await
+                } else {
+                    crate::events::stream(&self.storage, params).await
+                }
+                .map_err(error)?;
                 let mut check = tokio::time::interval(Duration::from_secs(15));
                 check.tick().await;
                 loop {
@@ -257,6 +265,7 @@ impl ServerHandler for Artifacts {
                     let mut params: Value = serde_json::from_str(&params).map_err(|_| {
                         ErrorData::internal_error("Invalid event notification", None)
                     })?;
+                    crate::events::standard(&mut params);
                     params["_meta"] = json!({"io.modelcontextprotocol/subscriptionId":context.id});
                     let notification = CustomNotification::new(method, Some(params));
                     context

@@ -1,4 +1,6 @@
-use crate::{OWNER, access, bridge::Service, handoff, internal, launch, push, rpc::*, rules};
+use crate::{
+    OWNER, access, bridge::Service, handoff, internal, launch, push, rpc::*, rules, sessions,
+};
 use axum::{
     Json,
     body::Body,
@@ -132,6 +134,10 @@ pub fn asset(
             "text/javascript",
             include_str!("../shells/bridge/host.mjs").into(),
         ),
+        "/_pwa/follow.js" => (
+            "text/javascript",
+            include_str!("../shells/bridge/follow.mjs").into(),
+        ),
         "/_pwa/save.js" => (
             "text/javascript",
             include_str!("../shells/bridge/save.mjs").into(),
@@ -251,7 +257,7 @@ async fn dispatch(
         .ok_or_else(denied)?;
     let build = Uuid::parse_str(build).map_err(|_| denied())?;
     let device = Uuid::parse_str(device).map_err(|_| denied())?;
-    let (artifact,origin_id,snapshot):(Uuid,Uuid,Value)=sqlx::query_as("SELECT d.id,o.id,d.body->'versions'->(b.version-1)
+    let (artifact,origin_id,snapshot,version):(Uuid,Uuid,Value,i32)=sqlx::query_as("SELECT d.id,o.id,d.body->'versions'->(b.version-1),b.version
       FROM documents d
       JOIN origins o ON o.id=d.origin_id JOIN promotions pr ON pr.artifact_id=d.id JOIN builds b ON b.id=pr.active
       WHERE d.owner_id=$1 AND d.kind='artifact' AND o.origin=$2
@@ -268,7 +274,10 @@ async fn dispatch(
     access::as_actor(actor.clone(), async {
         let public = actor == "public";
         let enabled = !public && device_features(&snapshot);
-        if !enabled && !matches!(action, "session" | "call" | "stream") {
+        if !enabled && !matches!(
+                action,
+                "session" | "call" | "stream" | "follow" | "page" | "send"
+            ) {
             return Err(denied());
         }
         let bindings = if public {
@@ -325,7 +334,34 @@ async fn dispatch(
             )
                 .into_response());
         }
+        if public && matches!(action, "follow" | "page" | "send") {
+            return Err(denied());
+        }
+        if action == "follow" {
+            let mut lines = Box::pin(sessions::page(&service.0, installation, artifact, &p).await?);
+            let (db, source, request) = (db.clone(), origin.to_owned(), headers.clone());
+            let stream = async_stream::stream! {
+                while let Some(item) = lines.next().await {
+                    if !matches!(handoff::installation(&db,&request,&source,artifact).await,Ok(Some((id,ref now))) if id==device && *now==actor)
+                        || !handoff::permits(&db,&actor,artifact,&snapshot,false).await { break }
+                    let ended = item.is_err();
+                    let v = item.unwrap_or_else(|e| json!({"error":e.message()}));
+                    yield Ok::<_, std::convert::Infallible>(format!("{v}\n"));
+                    if ended { break }
+                }
+            };
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "application/x-ndjson"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                Body::from_stream(stream),
+            )
+                .into_response());
+        }
         let value = match action {
+            "page" => sessions::moved(db, installation, &p).await?,
+            "send" => sessions::send(db, artifact, version, &p).await?,
             "key" => json!({"key":push::public_key()}),
             "register" => {
                 push::register(db, installation, p).await?;

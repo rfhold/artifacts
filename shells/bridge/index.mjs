@@ -7,6 +7,8 @@ let sequence = 0
 let onRoute
 const pending = new Map()
 let memory = {}
+let linked = null
+const followers = new Set()
 
 export function setDirty(dirty) {
   if (window.parent !== window) {
@@ -90,6 +92,22 @@ function viaHost(method, ...args) {
     ready().then(() => port.postMessage({ type: 'device', id, method, args }))
       .catch(error => pending.get(id)?.fail(error))
   })
+}
+
+// The agent session this app's editor linked to it. The state is null wherever messages cannot be sent:
+// for visitors, in previews and until the page has connected.
+export const session = {
+  current: () => linked,
+  subscribe(listener) {
+    followers.add(listener)
+    listener(linked)
+    ready().catch(() => {})
+    return () => { followers.delete(listener) }
+  },
+  async send({ text, about } = {}) {
+    if (!linked) throw Error('Open the app at its own address and sign in to send this')
+    return viaHost('session.send', { text, about })
+  },
 }
 
 async function post(route, body = {}, signal) {
@@ -193,6 +211,11 @@ function decode(json) {
 function receive({ data }) {
   if (data.type === 'bridge.close') return close()
   if (data.type === 'navigation.change') return onRoute?.(data.route)
+  if (data.type === 'session.change') {
+    linked = data.state
+    for (const listener of followers) listener(linked)
+    return
+  }
   const call = pending.get(data.id)
   if (!call) return
   try {

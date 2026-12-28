@@ -14,6 +14,7 @@ pub use filter::{matches, validate};
 #[cfg(test)]
 mod tests;
 
+pub(crate) const HEARTBEAT: Duration = Duration::from_secs(15);
 const NAMES: &[&str] = &[
     "record.created",
     "record.updated",
@@ -39,6 +40,8 @@ pub fn list() -> Vec<Value> {
         json!({
             "name":name,
             "description":"Committed store change. Filter top-level fields on after (before on deletion). Use changed, changedFrom and changedTo for transitions.",
+            "delivery":["push"],
+            "payloadSchema":payload(name),
             "inputSchema":{
                 "type":"object","properties":properties,"additionalProperties":false,
                 "$defs":{"filter":{"type":"object","oneOf":[
@@ -56,13 +59,48 @@ pub fn list() -> Vec<Value> {
     }).collect()
 }
 
-struct Cursors {
+fn payload(name: &str) -> Value {
+    let mut properties = json!({
+        "id":{"type":"string"},
+        "name":{"type":"string"},
+        "timestamp":{"type":"string"},
+        "storeId":{"type":"string"},
+    });
+    let mut required = vec!["id", "name", "timestamp", "storeId"];
+    if name.starts_with("record.") {
+        properties["collection"] = json!({"type":"string"});
+        properties["recordId"] = json!({"type":"string"});
+        required.push("collection");
+    } else if name.starts_with("object.") {
+        properties["key"] = json!({"type":"string"});
+        required.push("key");
+    }
+    json!({"type":"object","properties":properties,"required":required})
+}
+
+/// Adds the MCP Events envelope beside `event`, which installed apps and push rules read.
+pub fn standard(params: &mut Value) {
+    let Some(event) = params.get("event").cloned() else {
+        return;
+    };
+    params["eventId"] = event["id"].clone();
+    params["name"] = event["name"].clone();
+    params["timestamp"] = event["timestamp"].clone();
+    params["data"] = event;
+}
+
+pub(crate) struct Cursors {
     key: aead::LessSafeKey,
     context: [u8; 32],
 }
 
 impl Cursors {
-    fn new(secret: &[u8], actor: &str, name: &str, args: &Value) -> Result<Self, Status> {
+    pub(crate) fn new(
+        secret: &[u8],
+        actor: &str,
+        name: &str,
+        args: &Value,
+    ) -> Result<Self, Status> {
         let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, secret).map_err(internal)?;
         let binding =
             serde_json::to_vec(&("store-events-v1", OWNER, actor, name, args)).map_err(internal)?;
@@ -72,7 +110,7 @@ impl Cursors {
         })
     }
 
-    fn cursor(&self, seq: i64) -> Result<String, Status> {
+    pub(crate) fn cursor(&self, seq: i64) -> Result<String, Status> {
         // Reseal even an unchanged position so heartbeats cannot reveal other writes.
         let mut nonce = [0; aead::NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).map_err(internal)?;
@@ -87,7 +125,12 @@ impl Cursors {
         Ok(URL_SAFE_NO_PAD.encode([nonce.as_slice(), &bytes].concat()))
     }
 
-    fn resume(&self, value: Option<&Value>, floor: i64, head: i64) -> Result<(i64, bool), Status> {
+    pub(crate) fn resume(
+        &self,
+        value: Option<&Value>,
+        floor: i64,
+        head: i64,
+    ) -> Result<(i64, bool), Status> {
         let invalid = || Status::invalid_argument("Invalid event cursor");
         let start = match value {
             None => head,
@@ -237,8 +280,8 @@ pub async fn stream(storage: &Storage, p: Value) -> Result<Messages, Status> {
     let mut changes = storage.changes.subscribe();
     Ok(Box::pin(async_stream::try_stream! {
         let cursor = cursors.cursor(pos)?;
-        yield ("notifications/events/active".into(),json!({"name":name,"cursor":cursor,"truncated":truncated}).to_string());
-        let mut heartbeat = Instant::now() + Duration::from_secs(15);
+        yield ("notifications/events/active".into(),json!({"name":name,"cursor":cursor,"truncated":truncated,"heartbeatMs":HEARTBEAT.as_millis() as u64}).to_string());
+        let mut heartbeat = Instant::now() + HEARTBEAT;
         loop {
             // Read the retention boundary and page from one snapshot, even for an empty page.
             let rows = sqlx::query_as::<_, (i64,Option<i64>,Option<Value>)>(
@@ -250,7 +293,7 @@ pub async fn stream(storage: &Storage, p: Value) -> Result<Messages, Status> {
                 .bind(OWNER).bind(pos).bind(&scope).fetch_all(&db).await.map_err(internal)?;
             if rows[0].0 > pos {
                 let cursor = cursors.cursor(pos)?;
-                yield ("notifications/events/terminated".into(),json!({"cursor":cursor,"truncated":true,"reason":"Event history expired"}).to_string());
+                yield ("notifications/events/terminated".into(),json!({"cursor":cursor,"truncated":true,"reason":"Event history expired","error":{"code":-32000,"message":"Event history expired"}}).to_string());
                 return;
             }
             let more = rows.len() == 64;
@@ -273,7 +316,7 @@ pub async fn stream(storage: &Storage, p: Value) -> Result<Messages, Status> {
             if Instant::now() >= heartbeat {
                 let cursor = cursors.cursor(pos)?;
                 yield ("notifications/events/heartbeat".into(),json!({"cursor":cursor}).to_string());
-                heartbeat = Instant::now() + Duration::from_secs(15);
+                heartbeat = Instant::now() + HEARTBEAT;
             }
         }
     }))

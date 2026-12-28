@@ -495,6 +495,26 @@ Docs keeps unsaved drafts in memory across file navigation.
 A launch URL such as `/launch/{id}/guides/authoring.md?version=2`
 opens the file in that version of the app. The store still serves current content.
 
+### Agent sessions
+
+A person can link one of their agent sessions to an artifact they can edit.
+What they send from the page then reaches that session, and the session can
+show them a page. The newest session wins. With nothing linked, messages wait
+for the next session.
+
+The agent calls `link_session` on `/mcp`, subscribes to the `session.message`
+event for its session, and replies with `answer_message`. `show_page` moves the
+person's open pages to a route, except a page with unsaved edits.
+`list_session_links` and `unlink_session` complete the set. Artifact code cannot
+call these tools. See [the agent steps](.agents/skills/authoring-artifacts/references/sessions.md).
+
+Apps use `session` from `shell:session`. `current()` and `subscribe(listener)`
+give `null` where messages cannot be sent, such as in a launch, for visitors
+and for people without edit rights. Otherwise they give `{ link, messages }`,
+where `link` is `null` or `{ label, since, listening }`. The app never sees the
+session ID. `send({ text, about })` works only right after a click or key press.
+`text` holds up to 4,000 characters and `about` up to 500.
+
 ### GLB viewer
 
 Both shells expose `mountGlbViewer(element)` from `shell:geometry`. Give the
@@ -722,6 +742,11 @@ editor, RPCs and MCP. `events/list` describes `record.created`, `record.updated`
 Events carry `id`, `timestamp`, `name`, `storeId`, `before`, `after`,
 `changedFields` and, where applicable, `collection` and `recordId` or `key`.
 Object events contain metadata, not file contents.
+
+On `/mcp` each notification also carries the standard MCP fields `eventId`,
+`name`, `timestamp` and `data` beside `event`, and the server advertises the
+`io.modelcontextprotocol/events` extension. Agent clients can subscribe there.
+`session.message` exists only on `/mcp`.
 
 ```ts
 import { mcp, notifications } from 'shell:bridge'

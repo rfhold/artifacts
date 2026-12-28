@@ -1,11 +1,14 @@
 import { mcp, notifications, registerPush, disconnect, routeURL, readRoute } from './sdk.js'
 import { offerPdf } from './save.js'
+import { follow } from './follow.js'
 
 const frame = document.querySelector('iframe')
 const notice = document.querySelector('#account')
 if (notice) notice.querySelector('button').onclick = () => notice.classList.add('compact')
 const account = document.querySelector('a[href="/_pwa/sign-in"]')
+let link
 function syncAccount() {
+  link?.moved()
   if (!account) return
   account.search = new URLSearchParams({ next: location.pathname + location.search + location.hash }).toString()
 }
@@ -17,6 +20,7 @@ window.addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null' ||
       event.data?.type !== 'artifact.title' || typeof event.data.title !== 'string') return
   document.title = event.data.title.trim().slice(0, 512) || defaultTitle
+  link?.moved()
 })
 const url = new URL(location.href)
 const buildId = window.__artifactBuild
@@ -24,7 +28,10 @@ url.searchParams.set('__build', buildId)
 url.searchParams.set('__frame', window.__artifactFrame)
 window.__artifactBuild = `${buildId}.${window.__artifactDevice}`
 const jobs = new Map()
-const device = window.__deviceFeatures ? { ...notifications, subscribe, intent, disconnect } : {}
+const device = {
+  ...(window.__deviceFeatures && { ...notifications, subscribe, intent, disconnect }),
+  'session.send': sendMessage,
+}
 
 async function request(route, body) {
   const response = await fetch(`/_pwa/${route}`, {
@@ -35,6 +42,28 @@ async function request(route, body) {
   const result = await response.json().catch(() => null)
   if (!response.ok || !result || result.error) throw Error(result?.error || 'Unable to process this request')
   return result
+}
+
+// Only a person's click or key press may message their agent, never the app by itself.
+function sendMessage(message) {
+  if (!navigator.userActivation.isActive) throw Error('Press Send to message the session.')
+  return request('send', { text: message?.text, about: message?.about, route: readRoute(location) })
+}
+
+function followSession(port, go) {
+  link = follow({
+    go,
+    here: () => ({ route: readRoute(location), title: document.title.slice(0, 200) }),
+    report: at => request('page', at),
+    change: state => port.postMessage({ type: 'session.change', state }),
+    open: (at, signal) => fetch('/_pwa/follow', {
+      method: 'POST', credentials: 'same-origin', redirect: 'error', signal,
+      headers: { 'Content-Type': 'application/json', 'X-Artifact-Build': window.__artifactBuild },
+      body: JSON.stringify(at),
+    }),
+  })
+  window.addEventListener('online', link.retry)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) link.retry() })
 }
 
 // The browser's own permission prompt is the only question anyone is asked.
@@ -185,9 +214,17 @@ try {
     const sync = () => port1.postMessage({ type: 'navigation.change', route: readRoute(location) })
     window.addEventListener('popstate', sync)
     window.addEventListener('hashchange', sync)
+    const go = (route, replace) => {
+      const next = routeURL(route, location.origin, location.search)
+      if (location.href === next.href) return
+      if (replace) history.replaceState(null, '', next)
+      else history.pushState(null, '', next)
+      syncAccount()
+    }
     port1.onmessage = ({ data }) => {
       if (data.type === 'bridge.close') {
         for (const job of jobs.values()) job.abort()
+        link?.stop()
         window.removeEventListener('popstate', sync)
         window.removeEventListener('hashchange', sync)
         window.removeEventListener('beforeunload', beforeUnload)
@@ -199,16 +236,18 @@ try {
       } else if (data.type === 'navigation.sync') {
         if (data.route !== readRoute(location)) sync()
       } else if (data.type === 'navigation.go' && typeof data.replace === 'boolean') {
-        try {
-          const next = routeURL(data.route, location.origin, location.search)
-          if (location.href === next.href) return
-          if (data.replace) history.replaceState(null, '', next)
-          else history.pushState(null, '', next)
-          syncAccount()
-        } catch { sync() }
+        try { go(data.route, data.replace) } catch { sync() }
       } else void handle(port1, data)
     }
     frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers(), savePdf: true, memory: memory() }, '*', [port2])
+    // Unsaved edits hold the page where it is.
+    if (!account) {
+      followSession(port1, route => {
+        if (dirty) return
+        try { go(route, false) } catch { return }
+        sync()
+      })
+    }
   })
   frame.src = url
   watchUpdates()

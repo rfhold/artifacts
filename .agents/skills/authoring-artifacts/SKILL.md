@@ -18,6 +18,7 @@ Use the connected Artifacts server's tools and resources. You do not need a plat
 | Which UI and host features does it need? | Keep the current shell where possible. Use its editor, navigation and bridge instead of browser globals. | [Shell recipes](references/shells.md) |
 | Who owns each piece of data? | Keep constants in versioned files, settings in config, queryable items in records, and file bytes in objects. | [Store design](references/stores.md) |
 | Who can use each action? | Map app access, data roles, library pins and connected accounts separately. | [Access and composition](references/access.md) |
+| Should messages from the page reach an agent, or should you show someone a page? | Link your session, answer each message and move the open page. | [Agent sessions](references/sessions.md) |
 
 Read the relevant references before choosing the schema or writing code. Treat the connected server’s tool schemas and shell catalog as authoritative.
 

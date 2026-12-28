@@ -339,6 +339,7 @@ for (const [source, error] of [
   ['import "shell:controls/private"', /Unsupported import/],
   ['import "shell:dot?raw"', /Unsupported import/],
   ['import "shell:intents/private"', /Unsupported import/],
+  ['import "shell:session/private"', /Unsupported import/],
   ['import "@artifacts/dot/live"', /Unsupported import/],
   ['import "pdfjs-dist"', /Unsupported import/],
   ['import "three"', /Unsupported import/],

@@ -33,6 +33,7 @@ mod rules;
 mod runtime;
 #[path = "endpoints/runner/sidecar.rs"]
 mod runtime_sidecar;
+mod sessions;
 mod shells;
 mod stores;
 mod worker;

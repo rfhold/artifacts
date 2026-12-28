@@ -1,6 +1,8 @@
 pub(super) fn tool(name: &str) -> Option<&'static str> {
     Some(match name {
         "get_access" | "update_access" => "access:manage",
+        "list_session_links" => "artifacts:read",
+        "link_session" | "unlink_session" | "show_page" | "answer_message" => "artifacts:write",
         "list_launchable_artifacts"
         | "list_importable_artifacts"
         | "notification_status"

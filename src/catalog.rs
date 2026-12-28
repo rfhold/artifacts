@@ -40,6 +40,10 @@ pub fn info() -> ServerConfig {
             .build()
             .extensions;
     }
+    capabilities
+        .extensions
+        .get_or_insert_default()
+        .insert("io.modelcontextprotocol/events".into(), Default::default());
     ServerConfig::new(capabilities).with_server_info(rmcp::model::Implementation::new(
         "artifacts",
         env!("CARGO_PKG_VERSION"),
