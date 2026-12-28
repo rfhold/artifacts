@@ -202,7 +202,7 @@ function stage(root, store, views, { recall, remember }) {
   Promise.race([recall('view'), new Promise(done => setTimeout(done, 800))]).catch(() => {}).then(name => {
     if (current === undefined) show(Math.max(0, views.findIndex(v => v.name === name)))
   })
-  return { bar, redraw: () => { if (current !== undefined) show(current) } }
+  return { bar, show, redraw: () => { if (current !== undefined) show(current) } }
 }
 
 /* A panel over the whole app. Escape or Close removes it and runs the closed callbacks. */
