@@ -21,7 +21,7 @@ function bounds(item, field, options) {
     if (['°C', 'C'].includes(unit)) return [13, 29, 0.5, '°C']
     return null
   }
-  return field === 'volume_level' ? [0, 1, 0.01, '%'] : [0, 100, 1, '%']
+  return field === 'volume_level' ? [0, 1, 0.01, '%'] : [1, 100, 1, '%']
 }
 
 export function controls(item, actions, options) {
@@ -50,7 +50,7 @@ export function controls(item, actions, options) {
       const max = Math.min(upper, limit?.max ?? upper)
       if (![min, max, step].every(Number.isFinite) || step <= 0 || min > max) continue
       const current = observedLevel(item, field) ?? limit?.value
-      const initial = field === 'volume_level' ? 0.15 : (min + max) / 2
+      const initial = field === 'volume_level' ? 0.15 : field === 'temperature' ? (min + max) / 2 : 50
       const start = Number.isFinite(current) ? current : initial
       const value = min + step * Math.max(0, Math.min(Math.floor((max - min) / step), Math.round((start - min) / step)))
       Object.assign(control, { min, max, step, unit, current, value: Number(value.toPrecision(14)) })
@@ -101,7 +101,10 @@ export async function send(server, item, review, actions, options, signal, progr
     signal.throwIfAborted()
     dispatched = true
     progress('sent')
-    const result = await server.callTool({ name: 'execute', arguments: payload },
+    const call = options.direct?.includes(control.action)
+      ? { name: control.action.replace('.', '_'), arguments: payload.input }
+      : { name: 'execute', arguments: payload }
+    const result = await server.callTool(call,
       { signal: AbortSignal.any([signal, AbortSignal.timeout(22000)]) })
     const ack = result.structuredContent
     if (result.isError || !(ack?.success === true || ack?.acknowledged === true) ||

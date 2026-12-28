@@ -155,12 +155,17 @@ export async function discover(server, options, signal) {
   const stream = events.value?.events?.find(event => event.name === 'entity.state.changed')
   const historyUri = templates.value?.resourceTemplates?.some(resource =>
     resource.uriTemplate === 'smarthome://history/{entity_id}/{start}/{end}')
+  const direct = options.controls ? (tools.value?.tools ?? [])
+    .map(tool => tool.name)
+    .filter(name => /^(light|switch|scene|climate|media_player|fan)_/.test(name))
+    .map(name => name.replace(/^(media_player|[^_]+)_/, '$1.')) : []
   return {
     devices: listed('devices') ?? true,
     scoped: listed('capabilities'),
     presence: options.presence && listed('presence'),
     notifications: options.notifications && listed('notifications'),
-    actions: options.controls ? actionsOf(tools.value?.tools, 'execute') : [],
+    direct,
+    actions: options.controls ? [...new Set([...direct, ...actionsOf(tools.value?.tools, 'execute')])] : [],
     history: options.history && (historyUri ? 'resource' : actionsOf(tools.value?.tools, 'query').includes('history.get') && 'query'),
     stream: stream && (!stream.inputSchema?.required?.length ? 'all' :
       stream.inputSchema.required.join() === 'entity_ids' && 'targets'),

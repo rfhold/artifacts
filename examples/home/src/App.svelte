@@ -34,7 +34,7 @@
   let selectedId = $state('')
   let selected = $derived(devices.find(item => item.id === selectedId))
   let unit = $state('')
-  let controlProfile = $derived({ ...options, temperatureUnit: options.temperatureUnit || unit })
+  let controlProfile = $derived({ ...options, direct: capabilities.direct, temperatureUnit: options.temperatureUnit || unit })
   let choices = $derived(selected ? controls(selected, capabilities.actions, controlProfile) : [])
   let now = $state(Date.now())
   let busy = $state(false)

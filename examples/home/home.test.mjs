@@ -106,6 +106,24 @@ test('fresh exact state check, acknowledgement, observation and uncertain outcom
   }
 })
 
+test('typed actions take precedence and uncertain writes never fall back to execute', async () => {
+  const sent = []
+  const server = {
+    listResources: async () => ({ resources: [] }),
+    listEvents: async () => ({ events: [] }),
+    listTools: async () => ({ tools: [{ name: 'light_turn_on' }, { name: 'media_player_volume_set' },
+      { name: 'execute', inputSchema: { properties: { action: { enum: actions } } } }] }),
+    readResource: async ({ uri }) => response(uri, { entities: [light] }),
+    callTool: async call => { sent.push(call); throw Error('Interrupted') },
+  }
+  const features = await discover(server, resident, signal)
+  assert.deepEqual(features.direct, ['light.turn_on', 'media_player.volume_set'])
+  assert.throws(() => command(entity, level, 0))
+  assert.equal(await send(server, entity, level, features.actions, { ...resident, direct: features.direct },
+    signal, () => {}), 'unknown')
+  assert.deepEqual(sent, [{ name: 'light_turn_on', arguments: { entity_id: light.entity_id, brightness_pct: 50 } }])
+})
+
 test('history bounds and camera URI validation', async () => {
   const items = Array.from({ length: 15 }, (_, i) => ({ id: `sensor.${i}` }))
   const data = await history({ callTool: async ({ arguments: { input } }) => {
