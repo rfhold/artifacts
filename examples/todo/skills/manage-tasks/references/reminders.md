@@ -10,6 +10,6 @@ For a new occurrence of a task, keep the completed record.
 Use **Next occurrence** on that record or call `create_task` with a fresh key.
 Each occurrence has its own ID. Set a personal reminder on the new task if requested.
 
-The task tools do not enroll devices. Each person approves reminders and enables alerts on each device separately.
-A timer can run without browser permission. The device then receives no push alert.
+The task tools do not enroll devices. A reminder reaches every device where the person has allowed notifications for Todo.
+A timer can run without browser permission. That device then stays silent.
 The delivery history shows provider status. It cannot prove a person saw a notification.

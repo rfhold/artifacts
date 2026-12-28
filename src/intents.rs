@@ -17,7 +17,7 @@ fn invalid() -> Status {
     Status::invalid_argument("Invalid reminder")
 }
 fn denied() -> Status {
-    Status::permission_denied("Reminder access changed. Review this reminder again.")
+    Status::permission_denied("This app can no longer run that reminder.")
 }
 fn conflict() -> Status {
     Status::aborted("Reminder changed. Refresh and try again.")
@@ -173,60 +173,53 @@ async fn preview(
     )
 }
 
-pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -> Result<Value> {
-    if body.to_string().len() > 16_384 {
+// Reminders reach every device where this person has allowed notifications.
+pub(crate) async fn enroll(
+    db: &mut PgConnection,
+    actor: &str,
+    artifact: Uuid,
+    intent: Option<Uuid>,
+    installation: Option<Uuid>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO intent_devices(intent,installation_id,enrollment,grant_id)
+        SELECT t.key,i.id,s.revision,t.grant_id FROM intents t
+        JOIN installations i ON i.owner_id=t.owner_id AND i.actor=t.actor AND i.artifact_id=t.artifact_id
+        JOIN push_subscriptions s ON s.installation_id=i.id
+        WHERE t.owner_id=$1 AND t.actor=$2 AND t.artifact_id=$3 AND t.status IN ('active','paused')
+            AND i.paired AND i.expires_at>now()
+            AND ($4::uuid IS NULL OR t.key=$4) AND ($5::uuid IS NULL OR i.id=$5)
+        ON CONFLICT (intent,installation_id) DO UPDATE SET enrollment=excluded.enrollment,grant_id=excluded.grant_id",
+    )
+    .bind(OWNER)
+    .bind(actor)
+    .bind(artifact)
+    .bind(intent)
+    .bind(installation)
+    .execute(db)
+    .await
+    .map_err(internal)?;
+    Ok(())
+}
+
+pub async fn manage(db: &PgPool, installation: Uuid, p: Value) -> Result<Value> {
+    if p.to_string().len() > 16_384 {
         return Err(invalid());
     }
     let actor = access::actor();
-    // Store policy checks need their own connection. Check the frozen proposal
-    // before taking locks, then compare it with the current definition below.
-    let approval = if route == "intents-approve" {
-        let challenge: Uuid =
-            serde_json::from_value(body["challenge"].clone()).map_err(|_| invalid())?;
-        let proposal: Value = sqlx::query_scalar(
-            "SELECT definition FROM intent_proposals
-            WHERE installation_id=$1 AND actor=$2 AND challenge=$3 AND expires_at>now()",
-        )
-        .bind(installation)
-        .bind(&actor)
-        .bind(challenge)
-        .fetch_optional(db)
-        .await
-        .map_err(internal)?
-        .ok_or_else(denied)?;
-        authority::conditions(db, &actor, &proposal).await?;
-        Some((challenge, proposal))
-    } else {
-        None
-    };
-    let crate::rules::ApprovedInstallation {
-        mut tx,
-        artifact,
-        build,
-        version,
-        ..
-    } = crate::rules::approved_installation(db, installation, &actor).await?;
-    // Serialize task approvals and event cursors with committed store transitions.
-    // Acquire this lock before locking proposals or intent rows.
-    if let Some((_, definition)) = &approval
-        && (definition.get("task").is_some() || definition["trigger"].get("event").is_some())
-    {
-        sqlx::query("SELECT pg_advisory_xact_lock(7419005)")
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-    }
-    let (p, approved) = if let Some((challenge, proposal)) = approval {
-        let (p,purpose):(Value,String)=sqlx::query_as("DELETE FROM intent_proposals
-            WHERE installation_id=$1 AND actor=$2 AND challenge=$3 AND build_id=$4 AND expires_at>now()
-            RETURNING request,purpose").bind(installation).bind(&actor).bind(challenge).bind(build)
-            .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(denied)?;
-        (p, Some((challenge, purpose, proposal)))
-    } else {
-        (body, None)
-    };
     only(&p, &["op", "definition", "id", "after", "revision"])?;
     let op = p["op"].as_str().ok_or_else(invalid)?;
+    if matches!(op, "create" | "update") {
+        validate(&p["definition"])?;
+        // Store policy needs its own connection, so check before taking locks.
+        // The worker checks again and cancels reminders for completed tasks.
+        authority::conditions(db, &actor, &p["definition"]).await?;
+    }
+    let crate::rules::Device {
+        mut tx,
+        artifact,
+        version,
+    } = crate::rules::device(db, installation, &actor).await?;
     if op == "list" {
         return items(&mut tx, installation, &actor, artifact, None).await;
     }
@@ -243,16 +236,20 @@ pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -
         | "enableDelivery" | "disableDelivery" => (),
         _ => return Err(invalid()),
     }
+    // Order event cursors and task changes with committed store transitions.
+    sqlx::query("SELECT pg_advisory_xact_lock(7419005)")
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
     let mut key = Uuid::new_v4();
     let mut old = Value::Null;
-    let mut prior_purpose = None;
     if !matches!(op, "preview" | "create") {
         let revision = p["revision"]
             .as_i64()
             .and_then(|n| i32::try_from(n).ok())
             .ok_or_else(invalid)?;
         let row = sqlx::query(
-            "SELECT key,definition,status,count,purpose FROM intents
+            "SELECT key,definition,status,count FROM intents
             WHERE owner_id=$1 AND actor=$2 AND artifact_id=$3 AND id=$4 AND revision=$5 FOR UPDATE",
         )
         .bind(OWNER)
@@ -266,7 +263,6 @@ pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -
         .ok_or_else(conflict)?;
         key = row.get("key");
         old = row.get("definition");
-        prior_purpose = Some(row.get::<String, _>("purpose"));
         let state: &str = row.get("status");
         if (op == "pause" && state != "active")
             || (op == "resume" && state != "paused")
@@ -287,7 +283,7 @@ pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -
         validate(def)?;
         next = schedule::first(&mut tx, def, now).await?;
         if op == "preview" {
-            authority::purpose(&version, def)?;
+            authority::supports(&version, def)?;
             return preview(&mut tx, def, now, next).await;
         }
     }
@@ -299,37 +295,19 @@ pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -
     } else {
         None
     };
-    let mut grant = None;
     if !matches!(op, "pause" | "cancel" | "disableDelivery") {
-        let purpose = authority::purpose(&version, def)?;
-        if !replaces && prior_purpose.as_deref() != Some(purpose) {
-            return Err(Status::failed_precondition(
-                "Update the reminder for the new purpose",
-            ));
-        }
-        if let Some((challenge, confirmed, proposal)) = approved {
-            if confirmed != purpose || proposal != *def {
-                return Err(denied());
-            }
-            if schedule::expired(def, now + snooze.unwrap_or_default())? {
-                return Err(invalid());
-            }
-            grant = Some((challenge, purpose));
-        } else {
-            let challenge:Uuid=sqlx::query_scalar("INSERT INTO intent_proposals(installation_id,actor,build_id,request,purpose,definition)
-                VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (installation_id) DO UPDATE SET actor=excluded.actor,
-                build_id=excluded.build_id,request=excluded.request,purpose=excluded.purpose,
-                definition=excluded.definition,challenge=excluded.challenge,expires_at=excluded.expires_at RETURNING challenge")
-                .bind(installation).bind(&actor).bind(build).bind(&p).bind(purpose).bind(def).fetch_one(&mut *tx).await.map_err(internal)?;
-            tx.commit().await.map_err(internal)?;
-            return Ok(
-                json!({"challenge":challenge,"actor":actor,"purpose":purpose,"definition":def}),
-            );
+        authority::supports(&version, def)?;
+        if schedule::expired(def, now + snooze.unwrap_or_default())? {
+            return Err(invalid());
         }
     }
+    let grant = Uuid::new_v4();
     match op {
         "create" | "update" => {
-            let (grant, purpose) = grant.ok_or_else(denied)?;
+            let purpose = version["access"]["purposes"]
+                [def["server"].as_str().unwrap_or("artifacts")]
+            .as_str()
+            .unwrap_or_default();
             let cursor = cursor(&mut tx, def).await?;
             if op == "create" {
                 sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,231))")
@@ -356,19 +334,14 @@ pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -
                     return Err(conflict());
                 }
             } else {
-                sqlx::query("DELETE FROM intent_devices WHERE intent=$1")
-                    .bind(key)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(internal)?;
                 sqlx::query("UPDATE intents SET definition=$2,purpose=$3,grant_id=$4,next_ms=$5,cursor=$6,
                     revision=revision+1,status='active',pause_reason=NULL,count=0,snooze_ms=NULL,remaining_ms=NULL,
                     last_outcome='scheduled',updated_at=now(),check_at=now() WHERE key=$1")
                     .bind(key).bind(def).bind(purpose).bind(grant).bind(next).bind(cursor).execute(&mut *tx).await.map_err(internal)?;
             }
+            enroll(&mut tx, &actor, artifact, Some(key), None).await?;
         }
         "enableDelivery" => {
-            let (grant, _) = grant.ok_or_else(denied)?;
             let result=sqlx::query("INSERT INTO intent_devices(intent,installation_id,enrollment,grant_id)
                 SELECT $1,installation_id,revision,$3 FROM push_subscriptions WHERE installation_id=$2
                 ON CONFLICT (intent,installation_id) DO UPDATE SET enrollment=excluded.enrollment,grant_id=excluded.grant_id")
@@ -395,13 +368,13 @@ pub async fn manage(db: &PgPool, installation: Uuid, route: &str, body: Value) -
                 .execute(&mut *tx).await.map_err(internal)?;
         }
         "resume" | "snooze" => {
-            let (grant, purpose) = grant.ok_or_else(denied)?;
             let cursor = cursor(&mut tx, def).await?;
             sqlx::query("UPDATE intents SET revision=revision+1,status='active',pause_reason=NULL,
                 snooze_ms=CASE WHEN $2::bigint IS NOT NULL THEN $3+$2 WHEN remaining_ms IS NOT NULL AND snooze_ms IS NOT NULL THEN $3+remaining_ms ELSE snooze_ms END,
                 next_ms=CASE WHEN snooze_ms IS NULL AND remaining_ms IS NOT NULL THEN $3+remaining_ms ELSE next_ms END,
-                remaining_ms=NULL,cursor=$4,grant_id=$5,purpose=$6,last_outcome='scheduled',updated_at=now(),check_at=now() WHERE key=$1")
-                .bind(key).bind(snooze).bind(now).bind(cursor).bind(grant).bind(purpose).execute(&mut *tx).await.map_err(internal)?;
+                remaining_ms=NULL,cursor=$4,grant_id=$5,last_outcome='scheduled',updated_at=now(),check_at=now() WHERE key=$1")
+                .bind(key).bind(snooze).bind(now).bind(cursor).bind(grant).execute(&mut *tx).await.map_err(internal)?;
+            enroll(&mut tx, &actor, artifact, Some(key), None).await?;
         }
         _ => return Err(invalid()),
     }

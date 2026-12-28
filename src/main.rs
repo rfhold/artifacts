@@ -13,11 +13,11 @@ mod authorization;
 mod bridge;
 mod builds;
 mod catalog;
-mod consent;
 mod dependencies;
 mod endpoints;
 mod events;
 mod graph;
+mod handoff;
 mod icons;
 mod identity;
 mod intents;
@@ -460,7 +460,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(endpoints::routes(runtime.clone()))
         .merge(identity::routes(db.clone()))
         .merge(authorization::routes(db.clone()).layer(axum::Extension(runtime.clone())))
-        .merge(consent::routes(db.clone()).layer(axum::Extension(oauth)))
+        .merge(handoff::routes(db.clone()))
         .route(
             "/oauth/client-metadata.json",
             axum::routing::get(|| async { axum::Json(oauth::client_metadata()) }),

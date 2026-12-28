@@ -139,7 +139,7 @@ pub(crate) async fn deliver_intent(db: &PgPool, id: Uuid, completed: bool) -> Re
         assert!(queue.pull(db).await?.is_none());
         queue.duplicate(id).await?;
     } else {
-        sqlx::query("ALTER TABLE artifact_consents RENAME TO unavailable_consents")
+        sqlx::query("ALTER TABLE intents RENAME TO unavailable_intents")
             .execute(db)
             .await?;
         let result = next(
@@ -147,10 +147,10 @@ pub(crate) async fn deliver_intent(db: &PgPool, id: Uuid, completed: bool) -> Re
             db,
             &sender,
             crate::rules::permitted,
-            async |_| unreachable!("no dispatch while consent is unavailable"),
+            async |_| unreachable!("no dispatch while the lookup fails"),
         )
         .await;
-        sqlx::query("ALTER TABLE unavailable_consents RENAME TO artifact_consents")
+        sqlx::query("ALTER TABLE unavailable_intents RENAME TO intents")
             .execute(db)
             .await?;
         assert!(result.is_err());

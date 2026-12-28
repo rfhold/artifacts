@@ -583,8 +583,6 @@ mod tests {
             .bind(build)
             .execute(&db)
             .await?;
-        sqlx::query("INSERT INTO artifact_consents(actor,artifact_id,manifest,decision) VALUES ('alice',$1,$2,'approved')")
-            .bind(id).bind(crate::access::manifest(&version)).execute(&db).await?;
         let token = "T".repeat(43);
         sqlx::query("INSERT INTO mcp_grants(id,user_id,client_id,redirect_uri,resource,scopes,challenge,allow_refresh,access_hash,access_expires_at,expires_at)
             VALUES ($1,'alice','fixture','http://localhost/cb',$2,'{endpoint:read}','',false,$3,now()+interval '1 hour',now()+interval '1 hour')")

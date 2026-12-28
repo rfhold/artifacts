@@ -11,7 +11,7 @@ tokio::task_local! {pub static GUEST: ();}
 use crate::{
     OWNER, access,
     bridge::{self, Messages, Service},
-    consent, internal, launch,
+    internal, launch,
     rpc::{Binding, LaunchBinding},
 };
 use anyhow::{Context, ensure};
@@ -205,10 +205,7 @@ impl<'a> Host<'a> {
         {
             return Err(denied());
         }
-        if grant
-            && (!self.delegated
-                || !consent::approved(db, &self.actor, self.id, &self.snapshot).await)
-        {
+        if grant && !self.delegated {
             return Err(denied());
         }
         Ok(())
@@ -436,11 +433,8 @@ impl<'a> Host<'a> {
                 // Arbitrary event payloads cannot be filtered by current per-record policies.
                 if !stores.is_empty() && !sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM unnest($1::uuid[]) AS s(id) WHERE NOT EXISTS (SELECT FROM documents d WHERE d.owner_id=$2 AND d.kind='store' AND d.id=s.id AND can_access(d.principal,d.acl,$3,'admin')))")
                     .bind(&stores).bind(OWNER).bind(&actor).fetch_one(&db).await.map_err(internal)? {Err(denied())?}
-                {
-                    let snapshot=sqlx::query_scalar::<_,Value>("SELECT d.body->'versions'->(b.version-1) FROM documents d JOIN promotions p ON p.artifact_id=d.id JOIN builds b ON b.id=p.active WHERE d.kind='artifact' AND d.owner_id=$1 AND d.id=$2 AND p.active=$3 AND can_access(d.principal,d.acl,$4,'view')")
-                        .bind(OWNER).bind(id).bind(build).bind(&actor).fetch_optional(&db).await.map_err(internal)?.ok_or_else(denied)?;
-                    if !consent::approved(&db,&actor,id,&snapshot).await {Err(denied())?}
-                }
+                if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM documents d JOIN promotions p ON p.artifact_id=d.id WHERE d.kind='artifact' AND d.owner_id=$1 AND d.id=$2 AND p.active=$3 AND can_access(d.principal,d.acl,$4,'view'))")
+                    .bind(OWNER).bind(id).bind(build).bind(&actor).fetch_one(&db).await.map_err(internal)? {Err(denied())?}
                 yield item?;
             }
         }))

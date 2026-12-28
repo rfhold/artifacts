@@ -142,20 +142,14 @@ pub(super) async fn tick(db: &PgPool, fake_now: Option<i64>) -> anyhow::Result<b
     let mut stop = None;
     if schedule::expired(&item.def, now)? {
         stop = Some("expired")
-    } else if let Err(err) = authority::current(
-        db,
-        &item.actor,
-        row.get("artifact_id"),
-        &item.def,
-        row.get("purpose"),
-    )
-    .await
+    } else if let Err(err) =
+        authority::current(db, &item.actor, row.get("artifact_id"), &item.def).await
     {
         stop = Some(match err.code() {
             tonic::Code::NotFound => "deleted",
             tonic::Code::FailedPrecondition if err.message() == "Task completed" => "completed",
             tonic::Code::Internal | tonic::Code::Unavailable => return Err(err.into()),
-            _ => "review",
+            _ => "revoked",
         });
     }
     let batch = if let Some(cursor) = item.cursor
@@ -394,7 +388,7 @@ pub async fn permitted(
     occurrence: Uuid,
     seq: Option<i64>,
 ) -> anyhow::Result<bool> {
-    let Some(row)=sqlx::query("SELECT t.artifact_id,t.definition,t.purpose,o.scheduled_ms
+    let Some(row)=sqlx::query("SELECT t.artifact_id,t.definition,o.scheduled_ms
         FROM notification_deliveries d JOIN intent_occurrences o ON o.id=d.occurrence JOIN intents t ON t.key=o.intent
         WHERE d.occurrence=$1 AND d.installation_id=$2 AND t.actor=$3 AND t.owner_id=$4 AND intent_receipt_valid(d)")
         .bind(occurrence).bind(installation).bind(actor).bind(OWNER).fetch_optional(db).await? else {return Ok(false)};
@@ -409,9 +403,7 @@ pub async fn permitted(
         return Ok(false);
     }
     drop(conn);
-    if let Err(err) =
-        authority::current(db, actor, row.get("artifact_id"), &def, row.get("purpose")).await
-    {
+    if let Err(err) = authority::current(db, actor, row.get("artifact_id"), &def).await {
         if matches!(err.code(), tonic::Code::Internal | tonic::Code::Unavailable) {
             return Err(err.into());
         }

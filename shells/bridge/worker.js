@@ -28,7 +28,7 @@ async function display(data) {
   const { system, title, body, url, tag, icon } = await response.json()
   if (system === true) {
     return self.registration.showNotification('Artifacts', {
-      body: 'Notifications paused. Open to review access.',
+      body: 'Notifications paused. Open the app to turn them back on.',
       tag: 'artifacts-access', data: { system: true },
     })
   }
@@ -39,10 +39,6 @@ async function display(data) {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close()
-  if (event.notification.data?.system === true) {
-    event.waitUntil(self.clients.openWindow(`${self.location.origin}/_pwa/review`))
-    return
-  }
   const target = localURL(event.notification.data?.url) || `${self.location.origin}/`
   event.waitUntil(self.clients.matchAll({ type: 'window' }).then(windows => {
     const existing = windows.find(client => client.url === target)

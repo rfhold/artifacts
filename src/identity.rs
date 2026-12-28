@@ -267,7 +267,7 @@ async fn finish(db: &PgPool, headers: &HeaderMap, args: Callback) -> Result<Resp
     let token = random()?;
     let mut tx = db.begin().await?;
     let id = enroll(&mut tx, &provider.issuer, &claims.sub, name, &started).await?;
-    crate::consent::logout(&mut tx, session_hash(headers)).await?;
+    crate::handoff::logout(&mut tx, session_hash(headers)).await?;
     sqlx::query("DELETE FROM browser_sessions WHERE token_hash=$1")
         .bind(cookie_hash(headers, SESSION))
         .execute(&mut *tx)
@@ -334,7 +334,7 @@ async fn logout(State(db): State<PgPool>, headers: HeaderMap) -> Result<Response
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    crate::consent::logout(&mut tx, session_hash(&headers))
+    crate::handoff::logout(&mut tx, session_hash(&headers))
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     sqlx::query("DELETE FROM browser_sessions WHERE token_hash=$1")

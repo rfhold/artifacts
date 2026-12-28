@@ -32,8 +32,6 @@ pub async fn init(db: PgPool) -> Result<()> {
             if time::Instant::now() >= cleanup {
                 cleanup = time::Instant::now() + Duration::from_secs(3600);
                 for sql in [
-                    "DELETE FROM notification_proposals WHERE expires_at<=now()",
-                    "DELETE FROM intent_proposals WHERE expires_at<=now()",
                     "DELETE FROM intent_occurrences WHERE created_at<now()-interval '30 days'",
                     "DELETE FROM intents WHERE status IN ('finished','cancelled') AND updated_at<now()-interval '30 days'",
                     "UPDATE notification_deliveries SET payload=NULL WHERE status='sent' AND payload IS NOT NULL AND finished_at<now()-interval '1 day'",
@@ -77,19 +75,18 @@ pub async fn register(db: &PgPool, installation: Uuid, subscription: Value) -> R
         ));
     }
     let mut tx = db.begin().await.map_err(crate::internal)?;
-    let enrolled = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM installations WHERE id=$1 AND actor=$2
+    let actor = access::actor();
+    let artifact = sqlx::query_scalar::<_, Uuid>(
+        "SELECT artifact_id FROM installations WHERE id=$1 AND actor=$2
         AND actor NOT IN ('','public') AND owner_id=$3 AND paired AND expires_at>now() FOR UPDATE",
     )
     .bind(installation)
-    .bind(access::actor())
+    .bind(&actor)
     .bind(OWNER)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(crate::internal)?;
-    if enrolled.is_none() {
-        return Err(Status::permission_denied("Device not enrolled"));
-    }
+    .map_err(crate::internal)?
+    .ok_or_else(|| Status::permission_denied("Device not enrolled"))?;
     sqlx::query(
         "DELETE FROM installations WHERE id IN (SELECT installation_id FROM push_subscriptions
         WHERE installation_id<>$1 AND subscription->>'endpoint'=$2)",
@@ -99,11 +96,14 @@ pub async fn register(db: &PgPool, installation: Uuid, subscription: Value) -> R
     .execute(&mut *tx)
     .await
     .map_err(crate::internal)?;
-    sqlx::query("INSERT INTO push_subscriptions (installation_id, subscription) VALUES ($1,$2)
+    let changed = sqlx::query("INSERT INTO push_subscriptions (installation_id, subscription) VALUES ($1,$2)
         ON CONFLICT (installation_id) DO UPDATE SET subscription=excluded.subscription,revision=gen_random_uuid()
         WHERE push_subscriptions.subscription IS DISTINCT FROM excluded.subscription")
         .bind(installation).bind(subscription).execute(&mut *tx).await
         .map_err(|_| Status::internal("Cannot register subscription"))?;
+    if changed.rows_affected() == 1 {
+        crate::intents::enroll(&mut tx, &actor, artifact, None, Some(installation)).await?;
+    }
     tx.commit().await.map_err(crate::internal)?;
     Ok(())
 }
@@ -218,7 +218,7 @@ pub async fn claim(
     let Some((installation, artifact, actor, rule, seq, payload, occurrence)) = row else {
         return Ok(None);
     };
-    if crate::consent::review_actor(db, headers, origin, artifact)
+    if crate::handoff::device_actor(db, headers, origin, artifact)
         .await
         .as_deref()
         != Ok(actor.as_str())

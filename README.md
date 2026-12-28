@@ -127,12 +127,12 @@ name or email cannot substitute for the subject.
 Platform administrators can search accounts, promote or demote users,
 suspend or reactivate them, and revoke access. Resource roles and ownership
 remain separate. Suspension and revocation clear browser sessions, MCP
-grants, app approvals, pending handoffs, launches, linked OAuth credentials
+grants, pending handoffs, launches, linked OAuth credentials
 and device installations with their notifications. They also cancel queued
 and running builds and their pending promotions. Private records, ACLs
 and ownership remain intact. Revoked users can sign in again immediately;
 suspended users must first be reactivated. Reactivation preserves the
-previous role and requires fresh sign-in, approvals and device pairing.
+previous role and requires fresh sign-in and device pairing.
 
 `GET /api/admin/users` returns `{me,users}` for platform administrators.
 POST `{action,revision}` to `/api/admin/users/{id}` from the configuration
@@ -150,22 +150,12 @@ build and preview. Administrators can promote and manage sharing. Only the
 owner can delete the artifact or change its origin. Browser users can inspect
 the compiled code they receive.
 
-Public apps show a dismissible sign-in reminder. Sign-in and access review
-return to the current app route. On the consent page, check each action,
-destination and purpose. Use **Connect** for any required MCP account you
-haven’t authorized. After each server returns, review the remaining requests
-and choose **Allow for current permissions** or **Deny**. Connecting a server does not approve the app.
-For an active release built by the app owner, **Trust future versions** lets
-you permanently approve changes from that owner for this app. This includes
-new permissions and actions on connected accounts. Changes to connection
-destinations require review. Existing decisions stay
-unchanged. Account access, device permissions and background rules still
-apply. At `/consent`, choose **Allow for current permissions** to stop
-trusting future changes, or **Revoke access** to disconnect the app.
-After approval, the shell hides **Review access**. The approval time remains
-available in UTC on the app’s consent page. If the app
-needs another review, the shell shows a reminder. An open app stays on its
-current page, and a new launch waits for approval before loading app code.
+Sharing is the only gate. Anyone who can view an app opens it straight after
+sign-in, and it acts with that person's own stores and connected accounts,
+within its bindings. There is no per-app approval, so share edit access only
+with people you trust to act through your accounts. Public apps show a
+dismissible sign-in reminder. If an app uses an MCP account you haven't
+connected, it still opens and the shell offers **Connect**.
 
 `GET /access` lists launchable artifacts. Administrators can read
 `/access/{artifact|store|connection}/{id}` and PUT `{acl,revision}` with the
@@ -199,11 +189,10 @@ required top-level argument names to inclusive UTF-8 byte ranges, for example
 `"strings":{"summary":[1,256],"expected_revision":[43,43]}`. Keep targets
 in `arguments` to restrict the call to an exact device or list. Provider
 validation still applies. Empty constraints retain the original binding
-behavior. Review the exact targets before approving an app.
+behavior.
 
 Each version declares `access.purposes` by binding alias, including
-`dep.<import>.<slot>`. The trusted host compares the effective request
-with the user's saved approval before launch. Review decisions at `/consent`.
+`dep.<import>.<slot>`. Purposes document the request; nothing prompts for them.
 For public launch set `acl.public` on the artifact. `access.publicAccess`
 lists aliases available anonymously. Only explicitly scoped store actions
 that the store also grants to `public` are available. OAuth and management
@@ -233,7 +222,7 @@ for the same artifact, store and connection policies as Sharing. Pass the
 access revision as `expectedRevision` and the complete edited `acl`.
 With `artifacts:read`, use `list_launchable_artifacts`, `list_importable_artifacts`,
 `notification_status` and `notification_impact` for the UI lists and warnings.
-These tools run only through authenticated MCP. Consent remains a browser action.
+These tools run only through authenticated MCP.
 The agent acts as the approving user within those scopes. Rotate refresh
 tokens on every use. Review or revoke grants at `/oauth/grants`.
 
@@ -407,7 +396,7 @@ Each handler is a standalone ES module exporting an async default function
 `(ctx, input)`. A fresh [JavaScript worker](runtime/README.md) runs it in
 WebAssembly. Declare every handler and store in the manifest. Store operations
 require an `artifacts` binding with the corresponding tools and store URI
-prefix, caller access and current consent. Production keeps guest calls to
+prefix, and caller access. Production keeps guest calls to
 remote servers disabled. Set up reminders from the app through `shell:intents`.
 
 Build and promote the exact version. Use a `self` binding for the app's own
@@ -420,8 +409,7 @@ any retry.
 External access requires `"external": true`, an owner build, promotion and
 artifact view access. Connect to `/mcp/<artifact UUID>` on the configuration
 origin with OAuth. Request `endpoint:read` for discovery, reads and event
-streams and `endpoint:call` for tools. The token audience is the exact endpoint.
-Review delegated permissions at `/consent?build=<active build UUID>`. The
+streams and `endpoint:call` for tools. The token audience is the exact endpoint. The
 platform `/mcp` remains a separate audience. Replacing the active build ends
 access to the previous event stream.
 
@@ -619,7 +607,7 @@ Object bytes use base64. PostgreSQL notifications drive resource updates.
 
 `/launch/{artifactId}` opens the active build. Add `?version=N` to select a
 successful build of a saved version. The promoted URL opens directly with
-the active version's approved MCP bindings, limited by the visitor's rights.
+the active version's MCP bindings, limited by the visitor's rights.
 Only the raw `/builds/{id}/` preview needs a Configuration launch for MCP.
 A Configuration launch pins its build, origin and versioned bindings
 for up to eight hours. Changing the origin revokes existing launches.
@@ -682,11 +670,9 @@ Missing or unreadable files fall back to the generated icon.
 Promoted browser apps on their own origin default to standalone installation,
 including public apps. Headless servers and previews have no install page.
 Under **Progressive web app**, customize the name and display mode or turn
-installation off, then save and promote. Automatic installation support alone
-does not enable notification APIs. To request reminders or push, check
-**Allow the installed app to request notifications and reminders**. Existing
-explicitly enabled PWAs retain that setting. Delivery requires sign-in and
-separate approval.
+installation or notifications off, then save and promote. Notifications and
+reminders are on by default for signed-in people. The browser's own permission
+prompt is the only question they see.
 While open, the shell checks for promotions
 every minute and on resume or reconnect. It downloads the new build into
 the browser cache before offering **Refresh** or **Later** (30 minutes).
@@ -708,12 +694,11 @@ connection to load app data and code.
 
 ## Personal reminders
 
-Use [Todo's reminder editor](examples/todo/src/reminders.tsx) to preview
-deadlines, review changes, pause or cancel a schedule and inspect delivery
-history. Each installation opts into delivery separately. A schedule can
-exist without any push subscriptions. Enabling an existing task notification
-rule does not approve reminders. Use generic lock-screen text and a local
-route that can handle completed or deleted tasks.
+An app creates a timer or reminder in one call, without a review step. It
+reaches every device where that person has allowed notifications for the app,
+including devices they allow later. `disableDelivery` mutes one device. Use
+generic lock-screen text and a local route that can handle completed or
+deleted tasks.
 
 `sent` means the push provider accepted a message. `claimed` means the service
 worker retrieved it. Neither confirms that the user saw a notification.
@@ -721,12 +706,10 @@ Inspect reminders after changes to app permissions or a gap in store history.
 
 ## Store events and Web Push
 
-Foreground launch consent and background delivery are separate. A promotion
-can require new foreground consent while compatible notification rules keep
-running. Review the impact before promotion. A changed purpose, unavailable
-target, lost access or expired grant can pause a rule. Configuration lists
-the reason. An enrolled browser can receive a separate platform notice that
-opens `/_pwa/review` without loading the application.
+Compatible notification rules keep running across promotions. An unavailable
+target, lost access or a disconnected account can pause a rule. Configuration
+lists the reason. An enrolled browser receives a separate platform notice that
+opens the app.
 
 PostgreSQL records committed changes for 30 days, including changes from the
 editor, RPCs and MCP. `events/list` describes `record.created`, `record.updated`,

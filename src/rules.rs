@@ -1,4 +1,4 @@
-use crate::{OWNER, access, bridge, consent, events, internal, launch, push, rpc::Binding, stores};
+use crate::{OWNER, access, bridge, events, internal, launch, push, rpc::Binding, stores};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -30,62 +30,38 @@ fn binding<'a>(bindings: &'a [Binding], p: &Value) -> Result<&'a Binding, Status
     Ok(b)
 }
 
-pub(crate) struct ApprovedInstallation {
+pub(crate) struct Device {
     pub tx: sqlx::Transaction<'static, sqlx::Postgres>,
     pub artifact: Uuid,
-    pub build: Uuid,
     pub version: Value,
-    destinations: Value,
 }
 
-pub(crate) async fn approved_installation(
-    db: &PgPool,
-    installation: Uuid,
-    actor: &str,
-) -> Result<ApprovedInstallation, Status> {
-    const SNAPSHOT: &str = "SELECT d.id,b.id,d.body->'versions'->(b.version-1),a.manifest,
-            jsonb_build_array(a.trusted_owner,d.principal,b.actor,a.xmin::text)
+// Holds the promoted version, sharing and account steady until the caller commits.
+pub(crate) async fn device(db: &PgPool, installation: Uuid, actor: &str) -> Result<Device, Status> {
+    let denied = || Status::permission_denied("This app is no longer available on this device");
+    let mut tx = db.begin().await.map_err(internal)?;
+    let (artifact, version): (Uuid, Value) = sqlx::query_as(
+        "SELECT d.id,d.body->'versions'->(b.version-1)
          FROM installations i JOIN users u ON u.id=i.actor AND NOT u.suspended
          JOIN documents d ON d.owner_id=i.owner_id AND d.kind='artifact' AND d.id=i.artifact_id
          JOIN promotions p ON p.artifact_id=d.id JOIN builds b ON b.id=p.active AND b.artifact_id=d.id AND b.status='succeeded'
-         JOIN artifact_consents a ON a.actor=i.actor AND a.artifact_id=d.id AND a.decision='approved'
          WHERE i.id=$1 AND i.actor=$2 AND i.owner_id=$3 AND i.paired AND i.expires_at>now()
-             AND can_access(d.principal,d.acl,i.actor,'view')";
-    let denied = || Status::permission_denied("Review access to the current app version");
-    let snapshot: (Uuid, Uuid, Value, Value, Value) = sqlx::query_as(SNAPSHOT)
-        .bind(installation)
-        .bind(actor)
-        .bind(OWNER)
-        .fetch_optional(db)
-        .await
-        .map_err(internal)?
-        .ok_or_else(denied)?;
-    if !crate::pwa::device_features(&snapshot.2)
-        || !consent::approved_checked(db, actor, snapshot.0, &snapshot.2)
-            .await
-            .map_err(|_| Status::unavailable("Consent lookup unavailable"))?
-    {
+             AND can_access(d.principal,d.acl,i.actor,'view') FOR SHARE OF u,i,p,d,b",
+    )
+    .bind(installation)
+    .bind(actor)
+    .bind(OWNER)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?
+    .ok_or_else(denied)?;
+    if !crate::pwa::device_features(&version) {
         return Err(denied());
     }
-    // Consent needs a separate connection. Lock and compare the inputs afterwards.
-    let mut tx = db.begin().await.map_err(internal)?;
-    let locked = sqlx::query_as(&format!("{SNAPSHOT} FOR SHARE OF u,i,p,a,d,b"))
-        .bind(installation)
-        .bind(actor)
-        .bind(OWNER)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(internal)?;
-    if locked.as_ref() != Some(&snapshot) {
-        return Err(denied());
-    }
-    let (artifact, build, version, manifest, _) = snapshot;
-    Ok(ApprovedInstallation {
+    Ok(Device {
         tx,
         artifact,
-        build,
         version,
-        destinations: manifest["destinations"].clone(),
     })
 }
 
@@ -112,9 +88,7 @@ pub async fn manage(
     }
     let id = p["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128);
     match action {
-        "intents" | "intents-approve" => {
-            return crate::intents::manage(db, installation, action, p).await;
-        }
+        "intents" => return crate::intents::manage(db, installation, p).await,
         "list" => {
             let rows: Vec<Value> = sqlx::query_scalar(
                 "SELECT definition FROM notification_rules WHERE installation_id=$1
@@ -132,28 +106,10 @@ pub async fn manage(
             }
             sqlx::query("DELETE FROM notification_rules WHERE installation_id=$1 AND ($2::text IS NULL OR id=$2)").bind(installation).bind(id).execute(db).await.map_err(internal)?;
         }
-        "proposal" | "subscribe" => {
-            let ApprovedInstallation {
-                mut tx,
-                build,
-                version,
-                destinations,
-                ..
-            } = approved_installation(db, installation, &actor).await?;
-            let approval: Option<(Value, Uuid, String, String, Option<Value>)> = if action
-                == "subscribe"
-            {
-                let challenge = serde_json::from_value::<Uuid>(p["challenge"].clone())
-                    .map_err(|_| invalid())?;
-                Some(sqlx::query_as("DELETE FROM notification_proposals WHERE installation_id=$1 AND actor=$2
-                    AND challenge=$3 AND expires_at>now() RETURNING definition,build_id,purpose,connection_id,target")
-                    .bind(installation).bind(&actor).bind(challenge).fetch_optional(&mut *tx).await.map_err(internal)?
-                    .ok_or_else(||Status::permission_denied("Review the notification rule again"))?)
-            } else {
-                None
-            };
-            let p = approval.as_ref().map_or(p, |a| a.0.clone());
-            let id = p["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128);
+        "subscribe" => {
+            let Device {
+                mut tx, version, ..
+            } = device(db, installation, &actor).await?;
             let id = id.ok_or_else(invalid)?;
             let b = binding(bindings, &p)?;
             let n = &p["notification"];
@@ -165,8 +121,7 @@ pub async fn manage(
             }
             let purpose = version["access"]["purposes"][&b.alias]
                 .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(invalid)?;
+                .unwrap_or_default();
             if binding(&launch::bindings(&version)?, &p)? != b {
                 return Err(invalid());
             }
@@ -178,38 +133,6 @@ pub async fn manage(
                     AND can_access(principal,acl,$3,'view') FOR SHARE")
                     .bind(OWNER).bind(&b.connection_id).bind(&actor).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(invalid)?)
             };
-            if let Some(target) = &target
-                && destinations[&b.alias]
-                    != json!({"endpoint":target[0],"auth":target[1],"requestedScopes":target[2]})
-            {
-                return Err(Status::permission_denied(
-                    "Review the new connection destination",
-                ));
-            }
-            let Some((_, approved_build, approved_purpose, connection, approved_target)) = approval
-            else {
-                let challenge:Uuid=sqlx::query_scalar("INSERT INTO notification_proposals
-                    (installation_id,actor,build_id,definition,purpose,connection_id,target) VALUES ($1,$2,$3,$4,$5,$6,$7)
-                    ON CONFLICT (installation_id) DO UPDATE SET actor=excluded.actor,build_id=excluded.build_id,
-                    challenge=excluded.challenge,definition=excluded.definition,purpose=excluded.purpose,
-                    connection_id=excluded.connection_id,target=excluded.target,expires_at=excluded.expires_at RETURNING challenge")
-                    .bind(installation).bind(&actor).bind(build).bind(&p).bind(purpose).bind(&b.connection_id)
-                    .bind(&target).fetch_one(&mut *tx).await.map_err(internal)?;
-                tx.commit().await.map_err(internal)?;
-                return Ok(
-                    json!({"challenge":challenge,"actor":actor,"purpose":purpose,"connection":b.connection_id,
-                    "target":target,"definition":p}),
-                );
-            };
-            if build != approved_build
-                || purpose != approved_purpose
-                || b.connection_id != connection
-                || target != approved_target
-            {
-                return Err(Status::permission_denied(
-                    "Notification access changed. Review the rule again",
-                ));
-            }
             sqlx::query("DELETE FROM notification_rules WHERE installation_id=$1 AND id=$2")
                 .bind(installation)
                 .bind(id)
@@ -233,21 +156,12 @@ pub async fn manage(
 
 fn incompatible(rule: &Value, version: &Value) -> Option<&'static str> {
     let p = &rule["definition"];
-    let Some(alias) = p["server"].as_str() else {
-        return Some("removed");
-    };
     if !crate::pwa::device_features(version)
         || !launch::bindings(version).is_ok_and(|bindings| {
             binding(&bindings, p).is_ok_and(|b| b.connection_id == rule["connection_id"])
         })
     {
         return Some("removed");
-    }
-    if rule["purpose"]
-        .as_str()
-        .is_none_or(|s| s.trim().is_empty() || version["access"]["purposes"][alias] != s)
-    {
-        return Some("review");
     }
     None
 }
@@ -279,9 +193,6 @@ fn pause(rule: &Value) -> Option<&'static str> {
         }
         if rule["shared"] != true {
             return Some("revoked");
-        }
-        if rule["target"] != rule["destination"] {
-            return Some("review");
         }
         if rule["connected"] != true {
             return Some("reconnect");
@@ -332,9 +243,6 @@ pub(crate) async fn status(State(db): State<PgPool>) -> Api {
                 "This device's push subscription expired. Subscribe to this rule again."
             }
             Some("removed") => "This version no longer supports a notification rule.",
-            Some("review") => {
-                "Review the changed notification purpose or destination and subscribe again."
-            }
             Some("reconnect") => "Reconnect your account to resume notifications.",
             Some(_) => "Notification access was revoked.",
             None if !enrolled => "Enable notifications again on this device.",
@@ -372,14 +280,8 @@ pub(crate) async fn impact(
         .bind(OWNER).bind(artifact).fetch_all(&db).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut warnings = std::collections::BTreeSet::new();
     for rule in rules {
-        if pause(&rule).is_none()
-            && let Some(reason) = incompatible(&rule, &candidate)
-        {
-            warnings.insert(if reason == "removed" {
-                "Promotion will pause notifications that lose their event binding."
-            } else {
-                "Promotion will pause notifications until users review the new purpose."
-            });
+        if pause(&rule).is_none() && incompatible(&rule, &candidate).is_some() {
+            warnings.insert("Promotion will pause notifications that lose their event binding.");
         }
     }
     Ok(Json(json!({"warnings":warnings})))
@@ -537,9 +439,6 @@ fn promotions_only_pause_affected_rules() {
         "version":{"pwa":{"enabled":true},"bindings":[binding],
             "access":{"purposes":{"orders":"Shipping updates"}}}
     });
-    let prior = access::manifest(&rule["version"]);
-    rule["version"]["access"]["publicAccess"] = json!([]);
-    assert_ne!(prior, access::manifest(&rule["version"]));
     assert_eq!(pause(&rule), None);
     for (field, reason) in [
         ("visible", "revoked"),
@@ -552,11 +451,10 @@ fn promotions_only_pause_affected_rules() {
         rule[field] = json!(true);
         assert_eq!(pause(&rule), None);
     }
+    // Moving a server or rewording a purpose keeps notifications running.
     rule["destination"][0] = json!("different");
-    assert_eq!(pause(&rule), Some("review"));
-    rule["destination"] = rule["target"].clone();
-    rule["version"]["access"]["purposes"]["orders"] = json!("Advertising");
-    assert_eq!(pause(&rule), Some("review"));
+    rule["version"]["access"]["purposes"]["orders"] = json!("New wording");
+    assert_eq!(pause(&rule), None);
     rule["version"]["bindings"][0]["operations"] = json!([]);
     assert_eq!(pause(&rule), Some("removed"));
 }

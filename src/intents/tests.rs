@@ -15,18 +15,6 @@ fn rejects_unsupported_actions() {
     }
 }
 
-async fn approve(db: &PgPool, device: Uuid, body: Value) -> Result<Value> {
-    let proposal = manage(db, device, "intents", body).await?;
-    let confirmation = json!({"challenge":proposal["challenge"]});
-    let item = manage(db, device, "intents-approve", confirmation.clone()).await?;
-    assert!(
-        manage(db, device, "intents-approve", confirmation)
-            .await
-            .is_err()
-    );
-    Ok(item)
-}
-
 async fn timezone_checks(db: &PgPool) -> anyhow::Result<()> {
     let mut c = db.acquire().await?;
     let ms = |s: &str| schedule::instant(&json!(s)).unwrap();
@@ -55,7 +43,9 @@ async fn timezone_checks(db: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn trusted_upgrade(
+// A new version keeps reminders and rules running, whatever it asks for,
+// until it drops the binding they use.
+async fn upgrade(
     db: &PgPool,
     app: Uuid,
     device: Uuid,
@@ -63,20 +53,20 @@ async fn trusted_upgrade(
     previous: &Value,
 ) -> anyhow::Result<()> {
     use crate::{launch, rules};
-    let snooze = json!({"op":"snooze","id":"timer","after":"1h","revision":4});
-    let pending = manage(db, device, "intents", snooze.clone()).await?;
     let build = Uuid::new_v4();
     let mut version = previous.clone();
-    version["access"]["publicAccess"] = json!([]);
-    assert_ne!(access::manifest(previous), access::manifest(&version));
+    version["access"]["purposes"]["artifacts"] = json!("New wording");
     let bindings = launch::bindings(&version)?;
     let rule = json!({"id":"shipping","server":"orders","event":{"name":"shipped"},
         "notification":{"title":"Order shipped"}});
-    sqlx::query("UPDATE documents SET body=jsonb_set(body,'{versions,1}',$2) WHERE id=$1")
-        .bind(app)
-        .bind(&version)
-        .execute(db)
-        .await?;
+    let save = async |version: &Value| {
+        sqlx::query("UPDATE documents SET body=jsonb_set(body,'{versions,1}',$2) WHERE id=$1")
+            .bind(app)
+            .bind(version)
+            .execute(db)
+            .await
+    };
+    save(&version).await?;
     sqlx::query(
         "INSERT INTO builds(id,artifact_id,version,shell_id,digest,status,actor)
         VALUES ($1,$2,2,'solid','next','succeeded','bob')",
@@ -90,83 +80,26 @@ async fn trusted_upgrade(
         .bind(build)
         .execute(db)
         .await?;
-    sqlx::query("UPDATE artifact_consents SET trusted_owner='alice' WHERE artifact_id=$1")
-        .bind(app)
-        .execute(db)
-        .await?;
-    let inspect = || manage(db, device, "intents", json!({"op":"inspect","id":"timer"}));
-    let propose = || rules::manage(db, device, "proposal", rule.clone(), &bindings);
-    assert!(inspect().await.is_err());
-    assert!(propose().await.is_err());
-    sqlx::query("UPDATE builds SET actor='alice' WHERE id=$1")
-        .bind(build)
-        .execute(db)
-        .await?;
-    assert!(
-        manage(
-            db,
-            device,
-            "intents-approve",
-            json!({"challenge":pending["challenge"]})
-        )
-        .await
-        .is_err()
-    );
-    let timer = inspect().await?;
+    let timer = manage(db, device, json!({"op":"inspect","id":"timer"})).await?;
     assert_eq!(timer["revision"], 4);
     assert_eq!(timer["deliveryEnabled"], true);
-    let first = propose().await?;
-    assert_eq!(first["target"][0], "https://one.test");
+    authority::current(db, "alice", app, &timer["definition"]).await?;
     assert!(!rules::permitted(db, device, "shipping").await?);
-    let subscribe = |offer: &Value| {
-        rules::manage(
-            db,
-            device,
-            "subscribe",
-            json!({"challenge":offer["challenge"]}),
-            &bindings,
-        )
-    };
+    rules::manage(db, device, "subscribe", rule, &bindings).await?;
+    assert!(rules::permitted(db, device, "shipping").await?);
     sqlx::query("UPDATE documents SET body=jsonb_set(body,'{endpoint}',to_jsonb('https://two.test'::text)) WHERE id=$1")
         .bind(connection).execute(db).await?;
-    assert!(subscribe(&first).await.is_err());
-    assert!(propose().await.is_err());
-    assert!(inspect().await.is_err());
-    sqlx::query("UPDATE documents SET body=jsonb_set(body,'{endpoint}',to_jsonb('https://one.test'::text)) WHERE id=$1")
-        .bind(connection).execute(db).await?;
-    let second = propose().await?;
-    assert_eq!(second["target"][0], "https://one.test");
-    subscribe(&second).await?;
-    assert!(subscribe(&second).await.is_err());
     assert!(rules::permitted(db, device, "shipping").await?);
-    sqlx::query("UPDATE documents SET body=jsonb_set(body,'{endpoint}',to_jsonb('https://three.test'::text)) WHERE id=$1")
-        .bind(connection).execute(db).await?;
+    let mut empty = version.clone();
+    empty["bindings"] = json!([]);
+    save(&empty).await?;
     assert!(!rules::permitted(db, device, "shipping").await?);
-    sqlx::query("UPDATE documents SET body=jsonb_set(body,'{endpoint}',to_jsonb('https://one.test'::text)) WHERE id=$1")
-        .bind(connection).execute(db).await?;
-    sqlx::query("UPDATE documents SET body=jsonb_set(body,'{versions,1,access,purposes,artifacts}',to_jsonb('New use'::text)) WHERE id=$1")
-        .bind(app).execute(db).await?;
-    assert!(manage(db, device, "intents", snooze).await.is_err());
     assert!(
-        authority::current(db, "alice", app, &timer["definition"], "Todo reminders")
+        authority::current(db, "alice", app, &timer["definition"])
             .await
             .is_err()
     );
-    sqlx::query("UPDATE documents SET body=jsonb_set(body,'{versions,1}',$2) WHERE id=$1")
-        .bind(app)
-        .bind(&version)
-        .execute(db)
-        .await?;
-    sqlx::query("UPDATE artifact_consents SET trusted_owner=NULL WHERE artifact_id=$1")
-        .bind(app)
-        .execute(db)
-        .await?;
-    assert!(inspect().await.is_err());
-    assert!(propose().await.is_err());
-    sqlx::query("UPDATE artifact_consents SET trusted_owner='alice' WHERE artifact_id=$1")
-        .bind(app)
-        .execute(db)
-        .await?;
+    save(&version).await?;
     Ok(())
 }
 
@@ -188,16 +121,14 @@ async fn durable_intents() -> anyhow::Result<()> {
         "bindings":[crate::rpc::Binding{alias:"artifacts".into(),connection_id:"artifacts".into(),operations:vec![3,9],
             tools:vec!["get_record".into()],resource_prefixes:vec![format!("artifacts://stores/{store}/collections/todos/")],..Default::default()},
             crate::rpc::Binding{alias:"orders".into(),connection_id:connection.to_string(),operations:vec![9],..Default::default()}]});
-    let mut manifest = access::manifest(&version);
-    manifest["destinations"]["orders"] =
-        json!({"endpoint":"https://one.test","auth":"none","requestedScopes":[]});
+    let orders = json!({"endpoint":"https://one.test","auth":"none","requestedScopes":[]});
     let tasks = |completed: bool, open: Value| {
         json!({"name":"Todo","kind":"relational","items":[{"path":"todos/demo",
         "data":json!({"completed":completed,"open":open}).to_string()}]})
     };
     sqlx::query("INSERT INTO users(id,issuer,subject,name) VALUES ('alice','test','a','Alice'),('bob','test','b','Bob')").execute(&db).await?;
     sqlx::query("INSERT INTO documents(owner_id,kind,id,principal,body) VALUES ('default','connection',$1,'alice',$2)")
-        .bind(connection).bind(&manifest["destinations"]["orders"]).execute(&db).await?;
+        .bind(connection).bind(orders).execute(&db).await?;
     sqlx::query("INSERT INTO origins(id,origin) VALUES ($1,'https://todo.test')")
         .bind(app)
         .execute(&db)
@@ -219,42 +150,37 @@ async fn durable_intents() -> anyhow::Result<()> {
         .bind(build)
         .execute(&db)
         .await?;
-    sqlx::query("INSERT INTO artifact_consents(actor,artifact_id,manifest,decision) VALUES ('alice',$1,$2,'approved')")
-        .bind(app).bind(manifest).execute(&db).await?;
     sqlx::query(
         "INSERT INTO installations(id,owner_id,artifact_id,origin,secret,paired,actor,expires_at)
         VALUES($1,'default',$2,'https://todo.test',$3,true,'alice',now()+interval '1 day')",
     )
     .bind(device)
     .bind(app)
-    .bind(crate::consent::hash("fixture"))
+    .bind(crate::handoff::hash("fixture"))
     .execute(&db)
     .await?;
     assert!(
-        access::as_actor(
-            "bob".into(),
-            manage(&db, device, "intents", json!({"op":"list"}))
-        )
-        .await
-        .is_err()
+        access::as_actor("bob".into(), manage(&db, device, json!({"op":"list"})))
+            .await
+            .is_err()
     );
     let scenario = async {
         let action = json!({"notify":{"title":"Todo","url":"/todos/demo"}});
         let task = json!({"id":"demo","collection":"todos","storeId":store});
         let def = json!({"id":"timer","trigger":{"after":"10m"},"action":action});
-        let timer = approve(&db, device, json!({"op":"create","definition":def})).await?;
+        let timer = manage(&db, device, json!({"op":"create","definition":def})).await?;
         assert_eq!(timer["deliveryEnabled"], false);
         let pause = json!({"op":"pause","id":"timer","revision":1});
-        let paused = manage(&db, device, "intents", pause.clone()).await?;
+        let paused = manage(&db, device, pause.clone()).await?;
         assert!(paused["remainingMs"].as_i64().unwrap() > 0);
-        assert!(manage(&db, device, "intents", pause).await.is_err());
-        approve(
+        assert!(manage(&db, device, pause).await.is_err());
+        manage(
             &db,
             device,
             json!({"op":"resume","id":"timer","revision":2}),
         )
         .await?;
-        let due = approve(
+        let due = manage(
             &db,
             device,
             json!({"op":"snooze","id":"timer","after":"2m","revision":3}),
@@ -262,31 +188,12 @@ async fn durable_intents() -> anyhow::Result<()> {
         .await?["nextAt"]
             .as_i64();
         crate::push::tests::register_fixture(&db, device).await?;
-        let enabled = approve(
-            &db,
-            device,
-            json!({"op":"enableDelivery","id":"timer","revision":4}),
-        )
-        .await?;
-        assert_eq!(enabled["deliveryEnabled"], true);
-        trusted_upgrade(&db, app, device, connection, &version).await?;
-        sqlx::query("ALTER TABLE artifact_consents RENAME TO unavailable_consents")
-            .execute(&db)
-            .await?;
-        let unavailable = worker::tick(&db, due).await;
-        sqlx::query("ALTER TABLE unavailable_consents RENAME TO artifact_consents")
-            .execute(&db)
-            .await?;
-        assert!(unavailable.is_err());
-        let intact = manage(&db, device, "intents", json!({"op":"inspect","id":"timer"})).await?;
-        assert_eq!(intact["status"], "active");
-        assert_eq!(intact["revision"], 4);
-        assert_eq!(intact["deliveryEnabled"], true);
+        upgrade(&db, app, device, connection, &version).await?;
         let (a, b) = tokio::try_join!(worker::tick(&db, due), worker::tick(&db, due))?;
         assert!(a || b);
         assert!(!worker::tick(&db, due).await?);
         assert_eq!(
-            manage(&db, device, "intents", json!({"op":"inspect","id":"timer"})).await?["status"],
+            manage(&db, device, json!({"op":"inspect","id":"timer"})).await?["status"],
             "finished"
         );
         let receipts: Vec<bool> =
@@ -297,37 +204,37 @@ async fn durable_intents() -> anyhow::Result<()> {
         manage(
             &db,
             device,
-            "intents",
             json!({"op":"cancel","id":"timer","revision":4}),
         )
         .await?;
-        let history = manage(&db, device, "intents", json!({"op":"history","id":"timer"})).await?;
+        let history = manage(&db, device, json!({"op":"history","id":"timer"})).await?;
         assert_eq!(history[0]["receipts"][0]["status"], "cancelled");
-        let limited = approve(
+        let limited = manage(
             &db,
             device,
             json!({"op":"create","definition":{
             "id":"limited","trigger":{"every":"2m"},"action":action,"limit":1}}),
         )
         .await?;
+        assert_eq!(limited["deliveryEnabled"], true);
+        let muted = manage(
+            &db,
+            device,
+            json!({"op":"disableDelivery","id":"limited","revision":1}),
+        )
+        .await?;
+        assert_eq!(muted["deliveryEnabled"], false);
         assert!(worker::tick(&db, limited["nextAt"].as_i64()).await?);
         assert!(
             manage(
                 &db,
                 device,
-                "intents",
                 json!({"op":"snooze","id":"limited","after":"1m","revision":1})
             )
             .await
             .is_err()
         );
-        let exhausted = manage(
-            &db,
-            device,
-            "intents",
-            json!({"op":"inspect","id":"limited"}),
-        )
-        .await?;
+        let exhausted = manage(&db, device, json!({"op":"inspect","id":"limited"})).await?;
         assert_eq!(exhausted["status"], "finished");
         assert_eq!(exhausted["count"], 1);
         for complete in [false, true] {
@@ -336,17 +243,11 @@ async fn durable_intents() -> anyhow::Result<()> {
             } else {
                 "deliver"
             };
-            approve(
+            manage(
                 &db,
                 device,
                 json!({"op":"create","definition":{
                 "id":id,"task":task,"action":action,"trigger":{"after":"5m"}}}),
-            )
-            .await?;
-            approve(
-                &db,
-                device,
-                json!({"op":"enableDelivery","id":id,"revision":1}),
             )
             .await?;
             sqlx::query("UPDATE intents SET next_ms=floor(extract(epoch FROM now())*1000)::bigint WHERE id=$1")
@@ -371,21 +272,7 @@ async fn durable_intents() -> anyhow::Result<()> {
         for reason in ["completed", "deleted"] {
             let request = json!({"op":"create","definition":{
                 "id":reason,"task":task,"action":action,"trigger":{"after":"5m"}}});
-            let timer = approve(&db, device, request).await?;
-            approve(
-                &db,
-                device,
-                json!({"op":"enableDelivery","id":reason,"revision":1}),
-            )
-            .await?;
-            let proposal = manage(
-                &db,
-                device,
-                "intents",
-                json!({"op":"create","definition":{
-                "id":"pending","task":task,"action":action,"trigger":{"after":"1m"}}}),
-            )
-            .await?;
+            let timer = manage(&db, device, request).await?;
             let mut change = tasks(true, json!(false));
             if reason == "deleted" {
                 change["items"] = json!([]);
@@ -397,18 +284,7 @@ async fn durable_intents() -> anyhow::Result<()> {
                     .execute(&db)
                     .await?;
             }
-            assert!(
-                manage(
-                    &db,
-                    device,
-                    "intents-approve",
-                    json!({"challenge":proposal["challenge"]})
-                )
-                .await
-                .is_err()
-            );
-            let cancelled =
-                manage(&db, device, "intents", json!({"op":"inspect","id":reason})).await?;
+            let cancelled = manage(&db, device, json!({"op":"inspect","id":reason})).await?;
             assert_eq!(cancelled["status"], "cancelled");
             assert_eq!(cancelled["pauseReason"], reason);
             assert_eq!(cancelled["deliveryEnabled"], false);
@@ -417,7 +293,7 @@ async fn durable_intents() -> anyhow::Result<()> {
         }
         let trigger = json!({"event":{"name":"record.updated","arguments":{"storeId":store,"collection":"todos",
             "where":{"field":"open","op":"changedTo","value":true}}},"duration":"10m"});
-        approve(
+        manage(
             &db,
             device,
             json!({"op":"create","definition":{"id":"door","trigger":trigger,"action":action}}),
@@ -434,8 +310,7 @@ async fn durable_intents() -> anyhow::Result<()> {
                 .execute(&db)
                 .await?;
             worker::tick(&db, future).await?;
-            let result =
-                manage(&db, device, "intents", json!({"op":"inspect","id":"door"})).await?;
+            let result = manage(&db, device, json!({"op":"inspect","id":"door"})).await?;
             if state == true {
                 future = Some(result["nextAt"].as_i64().unwrap() + 1)
             } else {
@@ -448,7 +323,7 @@ async fn durable_intents() -> anyhow::Result<()> {
             assert_eq!(result["count"], 0);
         }
         let event = json!({"event":trigger["event"]});
-        approve(
+        manage(
             &db,
             device,
             json!({"op":"create","definition":{"id":"transition","trigger":event,"action":action}}),
@@ -470,48 +345,29 @@ async fn durable_intents() -> anyhow::Result<()> {
                 .await?;
             assert!(worker::tick(&db, None).await?);
             assert_eq!(
-                manage(
-                    &db,
-                    device,
-                    "intents",
-                    json!({"op":"inspect","id":"transition"})
-                )
-                .await?["count"],
+                manage(&db, device, json!({"op":"inspect","id":"transition"})).await?["count"],
                 1
             );
         }
         manage(
             &db,
             device,
-            "intents",
             json!({"op":"cancel","id":"transition","revision":1}),
         )
         .await?;
         let expired_at = clock(&mut *db.acquire().await?).await? + 120_000;
-        approve(&db,device,json!({"op":"create","definition":{"id":"expired","trigger":{"after":"1m"},"endAt":expired_at,"action":action}})).await?;
+        manage(&db,device,json!({"op":"create","definition":{"id":"expired","trigger":{"after":"1m"},"endAt":expired_at,"action":action}})).await?;
         assert!(worker::tick(&db, Some(expired_at)).await?);
-        let expired = manage(
-            &db,
-            device,
-            "intents",
-            json!({"op":"inspect","id":"expired"}),
-        )
-        .await?;
+        let expired = manage(&db, device, json!({"op":"inspect","id":"expired"})).await?;
         assert_eq!(expired["pauseReason"], "expired");
         assert_eq!(expired["count"], 0);
-        approve(
+        manage(
             &db,
             device,
             json!({"op":"update","revision":5,"definition":def}),
         )
         .await?;
-        approve(&db,device,json!({"op":"create","definition":{"id":"suspend","trigger":{"after":"1m"},"action":action}})).await?;
-        approve(
-            &db,
-            device,
-            json!({"op":"enableDelivery","id":"suspend","revision":1}),
-        )
-        .await?;
+        manage(&db,device,json!({"op":"create","definition":{"id":"suspend","trigger":{"after":"1m"},"action":action}})).await?;
         sqlx::query("UPDATE intents SET next_ms=floor(extract(epoch FROM now())*1000)::bigint WHERE id='suspend'").execute(&db).await?;
         assert!(worker::tick(&db, None).await?);
         assert_eq!(
@@ -532,11 +388,7 @@ async fn durable_intents() -> anyhow::Result<()> {
                 .await?,
             "paused"
         );
-        assert!(
-            manage(&db, device, "intents", json!({"op":"list"}))
-                .await
-                .is_err()
-        );
+        assert!(manage(&db, device, json!({"op":"list"})).await.is_err());
         Ok::<_, anyhow::Error>(())
     };
     access::as_actor("alice".into(), scenario).await

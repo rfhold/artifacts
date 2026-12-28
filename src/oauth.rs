@@ -48,8 +48,6 @@ struct Remote {
 
 #[derive(Serialize, Deserialize)]
 struct Secrets {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    consent_return: Option<String>,
     #[serde(default)]
     pending_client: Option<Registration>,
     client: Registration,
@@ -62,7 +60,6 @@ impl Secrets {
         Self {
             client: self.client,
             pending_client: None,
-            consent_return: None,
             verifier: None,
             grant: None,
         }
@@ -256,7 +253,7 @@ impl Service {
         ))
     }
 
-    async fn complete(&self, query: Callback) -> Result<Option<String>, Status> {
+    async fn complete(&self, query: Callback) -> Result<(), Status> {
         let actor = self.actor().await?;
         let hash = Sha256::digest(query.state).to_vec();
         let id: Uuid = sqlx::query_scalar(
@@ -276,7 +273,6 @@ impl Service {
             &remote,
             Some(secrets.pending_client.as_ref().unwrap_or(&secrets.client)),
         )?;
-        let resume = secrets.consent_return.take();
         secrets.grant = None;
         let valid:bool=sqlx::query_scalar("SELECT expires_at>clock_timestamp() FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND state_hash=$3 AND status='pending' AND actor=$4")
             .bind(OWNER).bind(id).bind(hash).bind(&actor).fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(missing)?;
@@ -305,10 +301,10 @@ impl Service {
         sqlx::query("UPDATE connection_oauth SET secrets=$3,state_hash=NULL,status=$4,grant_id=gen_random_uuid() WHERE owner_id=$1 AND connection_id=$2 AND actor=$5")
             .bind(OWNER).bind(id).bind(self.seal(id,&actor,&secrets)?).bind(status).bind(&actor).execute(&mut *tx).await.map_err(internal)?;
         tx.commit().await.map_err(internal)?;
-        if status != "authorized" && resume.is_none() {
+        if status != "authorized" {
             return Err(Status::unauthenticated("Authorization failed"));
         }
-        Ok(resume)
+        Ok(())
     }
 
     fn connection(
@@ -371,17 +367,7 @@ pub async fn callback(
     Query(query): Query<Callback>,
 ) -> impl IntoResponse {
     let message = match service.complete(query).await {
-        Ok(Some(path)) if path.starts_with("/consent?") => {
-            return (
-                [
-                    ("cache-control", "no-store"),
-                    ("referrer-policy", "no-referrer"),
-                ],
-                axum::response::Redirect::to(&path),
-            )
-                .into_response();
-        }
-        Ok(_) => "Authorized. You can close this tab.",
+        Ok(()) => "Authorized. You can close this tab.",
         Err(_) => "Authorization failed or expired. Return to MCP servers and try again.",
     };
     (
@@ -393,13 +379,6 @@ pub async fn callback(
             "<title>Artifacts</title><p>{message}</p><script>history.replaceState(null,'','/oauth/callback');window.close()</script>"
         )),
     ).into_response()
-}
-
-#[derive(Clone)]
-pub(crate) struct ConsentReturn {
-    pub path: String,
-    pub destination: serde_json::Value,
-    pub session: Vec<u8>,
 }
 
 #[tonic::async_trait]
@@ -480,22 +459,9 @@ impl ConnectionService for Service {
         req: Request<StartOAuthRequest>,
     ) -> Result<Response<StartOAuthResponse>, Status> {
         let actor = self.actor().await?;
-        let consent = req.extensions().get::<ConsentReturn>().cloned();
         let id = uuid(&req.into_inner().connection_id)?;
         // Registration may be reused across flows, but never carry forward a token.
-        let session = consent
-            .as_ref()
-            .map(|review| review.session.clone())
-            .or_else(access::session);
-        let (mut tx, remote, existing) = self.lock(id, &actor, None, session).await?;
-        if let Some(review) = &consent {
-            let destination = serde_json::json!({
-                "endpoint":remote.endpoint,"auth":remote.auth,"requestedScopes":remote.requested_scopes
-            });
-            if destination != review.destination {
-                return Err(Status::aborted("Connection changed during review"));
-            }
-        }
+        let (mut tx, remote, existing) = self.lock(id, &actor, None, access::session()).await?;
         let existing = existing.map(|(s, _)| s.pending_client.unwrap_or(s.client));
         if remote.auth != "dcr" {
             return Err(Status::failed_precondition("Select OAuth first"));
@@ -509,7 +475,6 @@ impl ConnectionService for Service {
         let verifier = URL_SAFE_NO_PAD.encode(random::<32>()?);
         let authorization_url = client.authorize(&state, &verifier)?;
         let secrets = Secrets {
-            consent_return: consent.map(|review| review.path),
             client: client.clone(),
             pending_client: Some(client),
             grant: None,
@@ -774,7 +739,7 @@ mod tests {
         let mut secrets: Secrets = serde_json::from_value(serde_json::json!({
             "client":{"issuer":"iss","resource":"resource","callback":service.callback,
                       "client_id":"client","authorization":"auth","token":"token"},
-            "grant":{"access":"private","scopes":[]},"verifier":"private","consent_return":"return"
+            "grant":{"access":"private","scopes":[]},"verifier":"private"
         }))
         .unwrap();
         Arc::make_mut(&mut service.pins).insert(
@@ -784,10 +749,7 @@ mod tests {
         secrets.pending_client = Some(secrets.client.clone());
         let mut saved = secrets.disconnected();
         assert!(
-            saved.grant.is_none()
-                && saved.verifier.is_none()
-                && saved.consent_return.is_none()
-                && saved.pending_client.is_none()
+            saved.grant.is_none() && saved.verifier.is_none() && saved.pending_client.is_none()
         );
         assert!(service.check_pin(id, &remote, Some(&saved.client)).is_ok());
         assert!(service.check_pin(id, &remote, None).is_err());

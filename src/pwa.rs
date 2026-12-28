@@ -1,4 +1,4 @@
-use crate::{OWNER, access, bridge::Service, consent, internal, launch, push, rpc::*, rules};
+use crate::{OWNER, access, bridge::Service, handoff, internal, launch, push, rpc::*, rules};
 use axum::{
     Json,
     body::Body,
@@ -20,12 +20,9 @@ fn denied() -> Status {
 
 pub fn device_features(version: &Value) -> bool {
     let p = &version["pwa"];
-    version["shellId"] != "mcp-v1"
-        && p["enabled"] == true
-        && p.get("notifications").is_none_or(|v| v == true)
+    version["shellId"] != "mcp-v1" && p["enabled"] != false && p["notifications"] != false
 }
 
-// Installation defaults do not opt the saved version into notification APIs.
 pub fn settings(version: &Value) -> std::borrow::Cow<'_, Value> {
     use std::borrow::Cow;
     if version["shellId"] == "mcp-v1" {
@@ -42,13 +39,15 @@ pub fn settings(version: &Value) -> std::borrow::Cow<'_, Value> {
 }
 
 #[test]
-fn install_defaults_preserve_device_opt_in_and_saved_settings() {
+fn installation_and_notifications_default_on_and_keep_saved_settings() {
     let snapshot = json!({"title":"Ink & Paper","shellId":"svelte-v0"});
     let settings = settings(&snapshot);
     assert_eq!(settings["name"], "Ink & Paper");
     assert_eq!(settings["enabled"], true);
     assert!(snapshot["pwa"].is_null());
-    assert!(!device_features(&snapshot));
+    assert!(device_features(&snapshot));
+    assert!(!device_features(&json!({"pwa":{"enabled":false}})));
+    assert!(!device_features(&json!({"shellId":"mcp-v1"})));
     assert!(!device_features(
         &json!({"pwa":{"enabled":true,"notifications":false}})
     ));
@@ -89,7 +88,6 @@ async fn default_manifest_and_worker_use_the_promoted_app() {
     assert_eq!(response("/_pwa/worker.js").status(), StatusCode::OK);
     let malformed = json!({"pwa":{"enabled":true,"name":"App","notifications":null}});
     assert!(validate(&malformed).is_err());
-    assert!(!device_features(&malformed));
 }
 
 pub fn validate(version: &Value) -> Result<(), Status> {
@@ -260,11 +258,11 @@ async fn dispatch(
        AND b.id=$3 AND b.artifact_id=d.id AND b.status='succeeded'")
       .bind(OWNER).bind(origin).bind(build)
        .fetch_optional(db).await.map_err(internal)?.ok_or_else(denied)?;
-    let (installation, actor) = consent::installation(db, &headers, origin, artifact)
+    let (installation, actor) = handoff::installation(db, &headers, origin, artifact)
         .await
         .map_err(|_| denied())?
         .ok_or_else(denied)?;
-    if device != installation || !consent::permits(db, &actor, artifact, &snapshot, false).await {
+    if device != installation || !handoff::permits(db, &actor, artifact, &snapshot, false).await {
         return Err(denied());
     }
     access::as_actor(actor.clone(), async {
@@ -309,8 +307,8 @@ async fn dispatch(
             let request=headers.clone();
             let stream = async_stream::stream! {
               while let Some(item)=access::as_actor(current.clone(),messages.next()).await {
-                if !matches!(consent::installation(&db,&request,&source,artifact).await,Ok(Some((id,ref actor))) if id==device && actor==&current)
-                   || !consent::permits(&db,&current,artifact,&snapshot,false).await { break }
+                if !matches!(handoff::installation(&db,&request,&source,artifact).await,Ok(Some((id,ref actor))) if id==device && actor==&current)
+                   || !handoff::permits(&db,&current,artifact,&snapshot,false).await { break }
                 let v = match item {
                     Ok((method, json)) => json!({"method":method,"paramsJson":json}),
                     Err(e) => json!({"error":e.message()}),

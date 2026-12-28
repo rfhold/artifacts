@@ -1,4 +1,4 @@
-use crate::{bridge::Service, consent, pwa};
+use crate::{bridge::Service, handoff, pwa};
 use axum::{
     Router,
     body::Body,
@@ -60,15 +60,14 @@ pub fn authority(headers: &HeaderMap, uri: &Uri) -> Result<String, StatusCode> {
 
 const ACCOUNT_STYLE: &str = include_str!("launch.css");
 
-fn account_status(message: &str, guest: bool) -> String {
-    let (path, label) = if guest {
-        ("sign-in", "Sign in")
+fn account_notice(message: &str, href: &str, label: &str) -> String {
+    let target = if href.starts_with("/_pwa/") {
+        ""
     } else {
-        ("review", "Review access")
+        r#" target="_blank" rel="noopener""#
     };
-    let hidden = if message.is_empty() { "hidden" } else { "" };
     format!(
-        r#"<aside id="account" {hidden} aria-label="Account"><span role="status">{message}</span><a href="/_pwa/{path}">{label}</a><button aria-label="Dismiss reminder" type="button">×</button></aside>"#
+        r#"<aside id="account" aria-label="Account"><span role="status">{message}</span><a href="{href}"{target}>{label}</a><button aria-label="Dismiss reminder" type="button">×</button></aside>"#
     )
 }
 
@@ -85,7 +84,7 @@ async fn bundle(
             .map(|(_, value)| value.into_owned())
     };
     if uri.path() == "/_pwa/finish" {
-        return consent::finish(
+        return handoff::finish(
             &runtime.db,
             &headers,
             &host,
@@ -153,28 +152,23 @@ async fn bundle(
         && headers
             .get("sec-fetch-dest")
             .is_none_or(|v| v == "document");
-    if matches!(uri.path(), "/_pwa/sign-in" | "/_pwa/review") {
+    if uri.path() == "/_pwa/sign-in" {
         if !navigation {
             return Err(StatusCode::FORBIDDEN);
         }
-        let expected = if uri.path() == "/_pwa/review" {
-            Some(consent::review_actor(db, &headers, &origin, artifact).await?)
-        } else {
-            None
-        };
-        return consent::begin(db, &origin, build, false, &uri, expected.as_deref()).await;
+        return handoff::begin(db, &origin, build, false, &uri).await;
     }
     let supplied = query("__frame");
     let mut frame = asset_key.map(str::to_string).or(supplied);
     let mut device = None;
     let (actor, editing) = if let Some(key) = &frame {
-        let (actor, editing) = consent::frame_actor(db, &origin, build, key).await?;
+        let (actor, editing) = handoff::frame_actor(db, &origin, build, key).await?;
         if asset_key.is_none() && editing == hosted {
             return Err(StatusCode::FORBIDDEN);
         }
         (actor, editing)
     } else {
-        let actor = match consent::installation(db, &headers, &origin, artifact).await? {
+        let actor = match handoff::installation(db, &headers, &origin, artifact).await? {
             Some((id, actor)) => {
                 device = Some(id);
                 actor
@@ -183,54 +177,13 @@ async fn bundle(
         };
         (actor, !hosted)
     };
-    let checking = matches!(uri.path(), "/_pwa/build" | "/_pwa/prefetch")
-        && headers.contains_key("x-artifact-device");
-    let signed_in = frame.is_none() && actor != "public";
-    if !consent::permits(db, &actor, artifact, &version, editing).await
-        || ((navigation || checking)
-            && signed_in
-            && !consent::missing_connections(&service.1, &actor, &version)
-                .await?
-                .is_empty())
-    {
-        if hosted
-            && signed_in
-            && (checking || navigation)
-            && crate::access::as_actor(
-                actor.clone(),
-                crate::access::allowed(db, "artifact", artifact, "view"),
-            )
-            .await
-            .is_ok()
-        {
-            if checking
-                && device.is_some_and(|id| {
-                    headers["x-artifact-device"].as_bytes() == id.to_string().as_bytes()
-                })
-            {
-                return Err(StatusCode::PRECONDITION_REQUIRED);
-            }
-            if navigation && !name.starts_with("assets/") && !name.starts_with("_pwa/") {
-                let account = account_status("Access needs review", false);
-                return Ok(([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")],
-                    axum::response::Html(format!(r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                    <title>Review access</title><style>html{{color-scheme:dark;color:#c4c7cd;background:#000}}body{{font:15px/1.55 system-ui;margin:10vh auto;max-width:32rem;padding:1rem}}h1{{color:#faf5eb}}{ACCOUNT_STYLE}</style>
-                    <h1>Review access</h1><p>Check the requested permissions and connected accounts before opening this app.</p>{account}
-                    <script>const a=document.querySelector('#account a');a.search=new URLSearchParams({{next:location.pathname+location.search+location.hash}});document.querySelector('button').onclick=()=>a.parentElement.classList.add('compact')</script>"#))).into_response());
-            }
-        }
+    if !handoff::permits(db, &actor, artifact, &version, editing).await {
         if navigation
             && frame.is_none()
             && !name.starts_with("assets/")
             && !name.starts_with("_pwa/")
         {
-            return consent::begin(db, &origin, build, !hosted, &uri, None).await;
-        }
-        if editing && frame.is_some() && asset_key.is_none() {
-            let config = crate::identity::origin();
-            return Ok(([(header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; frame-ancestors {config}"))],
-                axum::response::Html(format!(r#"<!doctype html><meta name="color-scheme" content="dark"><title>Review access</title>
-                <p><a target="_blank" rel="noopener noreferrer" href="{config}/consent?build={build}">Review access in Configuration</a>, then relaunch this preview.</p>"#))).into_response());
+            return handoff::begin(db, &origin, build, !hosted, &uri).await;
         }
         return Err(StatusCode::FORBIDDEN);
     }
@@ -286,7 +239,7 @@ async fn bundle(
             return Ok((
                 [(header::CACHE_CONTROL, "no-store")],
                 axum::Json(serde_json::json!({
-                    "build":build,"frame":consent::frame_key(launch),"files":files
+                    "build":build,"frame":handoff::frame_key(launch),"files":files
                 })),
             )
                 .into_response());
@@ -309,20 +262,23 @@ async fn bundle(
                     Some(id) => (id, None),
                     None => {
                         let (id, cookie) =
-                            consent::install(db, &actor, artifact, &origin, None).await?;
+                            handoff::install(db, &actor, artifact, &origin, None).await?;
                         (id, Some(cookie))
                     }
                 };
                 let launch = pwa::launch(db, device, build, origin_id, &actor)
                     .await
                     .map_err(internal)?;
-                let key = consent::frame_key(launch);
+                let key = handoff::frame_key(launch);
                 let account = if public {
-                    account_status("You’re not signed in", true)
+                    account_notice("You’re not signed in", "/_pwa/sign-in", "Sign in")
                 } else {
-                    let paused:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM notification_rules WHERE installation_id=$1 AND paused IS NOT NULL)")
-                        .bind(device).fetch_one(db).await.map_err(internal)?;
-                    account_status(if paused { "Notifications paused" } else { "" }, false)
+                    let lost = handoff::disconnected(&service.1, &actor, &version).await;
+                    lost.first().map_or_else(String::new, |(id, title)| {
+                        let title = title.replace('&', "&amp;").replace('<', "&lt;");
+                        let href = format!("{}/connections/{id}", crate::identity::origin());
+                        account_notice(&format!("{title} is disconnected"), &href, "Connect")
+                    })
                 };
                 let manifest = if install {
                     r#"<link rel="manifest" crossorigin="use-credentials" href="/manifest.webmanifest">"#
@@ -376,7 +332,7 @@ async fn bundle(
                 WHERE id=$5 AND actor=$4 AND paired AND foreground_session IS NOT NULL RETURNING id")
                 .bind(crate::OWNER).bind(build).bind(origin_id).bind(&actor).bind(device)
                 .fetch_optional(db).await.map_err(internal)?.ok_or(StatusCode::FORBIDDEN)?;
-            frame = Some(consent::frame_key(id));
+            frame = Some(handoff::frame_key(id));
         }
         let key = frame.as_deref().ok_or(StatusCode::FORBIDDEN)?;
         // Vite emits relative asset URLs; anchor them at the bundle root on SPA routes.

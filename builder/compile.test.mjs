@@ -195,7 +195,7 @@ test('worker opens only same-origin notification targets', async () => {
   await deliver()
   handlers.notificationclick({ notification, waitUntil })
   await pending
-  assert.equal(opened.at(-1), 'https://install.test/_pwa/review')
+  assert.equal(opened.at(-1), 'https://install.test/')
 })
 
 test('Todo builds with paired device preferences, task links and cross-shell embeds', async t => {

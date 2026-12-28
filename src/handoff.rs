@@ -1,5 +1,148 @@
-use super::*;
-use axum::http::HeaderValue;
+use crate::rpc::{GetConnectionRequest, connection, connection_service_server::ConnectionService};
+use crate::{OWNER, access, identity, oauth};
+use axum::{
+    Router,
+    extract::{Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, StatusCode>;
+fn internal(error: impl std::fmt::Display) -> StatusCode {
+    eprintln!("handoff: {error}");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+pub fn routes(db: PgPool) -> Router {
+    Router::new()
+        .route("/open", get(open))
+        .layer(axum::middleware::from_fn(configuration_only))
+        .with_state(db)
+}
+
+async fn configuration_only(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response> {
+    let host = crate::runtime::authority(request.headers(), request.uri())?;
+    if identity::origin()
+        .split_once("://")
+        .is_none_or(|(_, authority)| authority != host)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let response = next.run(request).await;
+    if matches!(
+        response.status(),
+        StatusCode::NOT_FOUND | StatusCode::FORBIDDEN | StatusCode::CONFLICT
+    ) {
+        return Ok((response.status(), unavailable()).into_response());
+    }
+    Ok(response)
+}
+
+fn unavailable() -> Response {
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+            ),
+        ],
+        Html(concat!(
+            r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>App unavailable</title><style>"#,
+            include_str!("grant.css"),
+            r#"</style><main><h1>App unavailable</h1><p>The link expired, or this app isn’t shared with your account.</p><a href="/">Open your apps</a></main></html>"#
+        )),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Open {
+    handoff: Uuid,
+}
+
+// Sign-in on the configuration origin returns to the browser that began the
+// handoff. Sharing decides who gets in; there is no separate approval.
+async fn open(
+    State(db): State<PgPool>,
+    headers: HeaderMap,
+    uri: Uri,
+    Query(Open { handoff }): Query<Open>,
+) -> Result<Response> {
+    let Some(actor) = identity::user(&db, &headers).await.map_err(internal)? else {
+        let path = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", uri.path_and_query().unwrap().as_str())
+            .finish();
+        return Ok(Redirect::to(&format!("/auth/login?{path}")).into_response());
+    };
+    let code = Uuid::new_v4();
+    let origin: String = sqlx::query_scalar(
+        "UPDATE runtime_handoffs h SET actor=$1,code_hash=$2,expires_at=now()+interval '60 seconds',session_hash=$4
+        FROM builds b JOIN documents d ON d.id=b.artifact_id AND d.kind='artifact' AND d.owner_id=$5
+        JOIN origins o ON o.id=d.origin_id LEFT JOIN promotions p ON p.artifact_id=d.id
+        WHERE h.id=$3 AND h.actor IS NULL AND h.expires_at>now() AND h.build_id=b.id AND h.origin=o.origin
+        AND b.status='succeeded' AND b.output IS NOT NULL AND (h.preview OR p.active=b.id)
+        AND can_access(d.principal,d.acl,$1,CASE WHEN h.preview THEN 'edit' ELSE 'view' END)
+        AND EXISTS(SELECT FROM browser_sessions WHERE user_id=$1 AND token_hash=$4 AND expires_at>now())
+        RETURNING h.origin",
+    )
+    .bind(&actor)
+    .bind(hash(&code.to_string()))
+    .bind(handoff)
+    .bind(cookie(&headers, &identity::origin(), "session"))
+    .bind(OWNER)
+    .fetch_optional(&db)
+    .await
+    .map_err(internal)?
+    .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(redirect(&format!("{origin}/_pwa/finish?code={code}")))
+}
+
+pub async fn logout(tx: &mut sqlx::PgConnection, session: Option<Vec<u8>>) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM installations WHERE foreground_session=$1")
+        .bind(session)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+// Accounts the app uses that this person can see but has not connected.
+pub(crate) async fn disconnected(
+    oauth: &oauth::Service,
+    actor: &str,
+    version: &Value,
+) -> Vec<(String, String)> {
+    access::as_actor(actor.to_owned(), async {
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for binding in crate::launch::bindings(version).unwrap_or_default() {
+            let id = binding.connection_id;
+            if id == "artifacts" || crate::endpoints::local(&id) || !seen.insert(id.clone()) {
+                continue;
+            }
+            let request = tonic::Request::new(GetConnectionRequest { id: id.clone() });
+            if let Ok(response) = oauth.get_connection(request).await
+                && let Some(connection) = response.into_inner().connection
+                && !connection.authorized
+                && let Some(connection::Target::Remote(remote)) = connection.target
+            {
+                found.push((id, remote.display_name));
+            }
+        }
+        found
+    })
+    .await
+}
 
 pub(crate) fn hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
@@ -14,7 +157,7 @@ fn name(origin: &str, kind: &str) -> String {
     format!("{prefix}artifacts-{kind}")
 }
 
-pub(super) fn cookie(headers: &HeaderMap, origin: &str, kind: &str) -> Option<Vec<u8>> {
+fn cookie(headers: &HeaderMap, origin: &str, kind: &str) -> Option<Vec<u8>> {
     let key = name(origin, kind);
     let mut matches = headers
         .get_all(header::COOKIE)
@@ -41,7 +184,7 @@ fn set(origin: &str, kind: &str, token: &str, seconds: i32) -> Result<HeaderValu
     .map_err(internal)
 }
 
-pub(super) fn redirect(url: &str) -> Response {
+fn redirect(url: &str) -> Response {
     (
         [
             (header::CACHE_CONTROL, "no-store"),
@@ -64,7 +207,7 @@ fn destination(uri: &Uri) -> Result<&str> {
     Ok(path)
 }
 
-fn review_destination(uri: &Uri) -> Result<String> {
+fn return_destination(uri: &Uri) -> Result<String> {
     let next = url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
         .find(|(k, _)| k == "next")
         .map(|(_, s)| s.into_owned())
@@ -90,12 +233,12 @@ fn review_destination(uri: &Uri) -> Result<String> {
 }
 
 #[test]
-fn review_returns_to_local_app_routes_only() {
+fn sign_in_returns_to_local_app_routes_only() {
     let check = |next: &str| {
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("next", next)
             .finish();
-        review_destination(&format!("/_pwa/sign-in?{query}").parse().unwrap())
+        return_destination(&format!("/_pwa/sign-in?{query}").parse().unwrap())
     };
     let route = "/person?list=2026#comment=abc";
     assert_eq!(check(route).unwrap(), route);
@@ -117,12 +260,10 @@ pub(crate) async fn begin(
     build: Uuid,
     preview: bool,
     uri: &Uri,
-    expected_actor: Option<&str>,
 ) -> Result<Response> {
     let browser = Uuid::new_v4().to_string();
-    let review = uri.path() == "/_pwa/review" || uri.path() == "/_pwa/sign-in";
-    let path = if review {
-        review_destination(uri)?
+    let path = if uri.path() == "/_pwa/sign-in" {
+        return_destination(uri)?
     } else {
         destination(uri)?.to_owned()
     };
@@ -131,22 +272,18 @@ pub(crate) async fn begin(
         .await
         .map_err(internal)?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO runtime_handoffs(browser_hash,origin,build_id,preview,destination,expected_actor)
-        VALUES($1,$2,$3,$4,$5,$6) RETURNING id",
+        "INSERT INTO runtime_handoffs(browser_hash,origin,build_id,preview,destination)
+        VALUES($1,$2,$3,$4,$5) RETURNING id",
     )
     .bind(hash(&browser))
     .bind(origin)
     .bind(build)
     .bind(preview)
     .bind(path)
-    .bind(expected_actor)
     .fetch_one(db)
     .await
     .map_err(internal)?;
-    let mut response = redirect(&format!(
-        "{}/consent?handoff={id}&review={review}",
-        identity::origin()
-    ));
+    let mut response = redirect(&format!("{}/open?handoff={id}", identity::origin()));
     response
         .headers_mut()
         .insert(header::SET_COOKIE, set(origin, "handoff", &browser, 600)?);
@@ -238,7 +375,7 @@ pub(crate) async fn install(
     Ok((id, set(origin, "device", &token, 31536000)?))
 }
 
-pub(crate) async fn review_actor(
+pub(crate) async fn device_actor(
     db: &PgPool,
     headers: &HeaderMap,
     origin: &str,
@@ -303,7 +440,7 @@ pub(crate) async fn permits(
         && if actor == "public" {
             !preview && access::public_bindings(version).is_ok()
         } else {
-            approved(db, actor, artifact, version).await
+            !actor.is_empty()
         }
 }
 

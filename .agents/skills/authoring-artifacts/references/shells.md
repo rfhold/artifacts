@@ -169,7 +169,7 @@ Use `server.readResource({ uri }, { signal })` for a known resource. For discove
 
 ## Offer device notifications
 
-Use Web Push when the user needs alerts after the app closes. It requires an installable promoted app, a signed-in device, HTTPS outside localhost and `events/stream` access for the target. On iOS and iPadOS, use the Home Screen app. Foreground access and background consent differ.
+Use Web Push when the user needs alerts after the app closes. It requires an installable promoted app, a signed-in device, HTTPS outside localhost and `events/stream` access for the target. On iOS and iPadOS, use the Home Screen app.
 
 Check `standalone()` from `shell:bridge` and `await notifications.permission()` before you show the option. Handle `unsupported` and `denied`. Use `await notifications.listSubscriptions()` for the device's current rules. Call this helper from an explicit button action:
 
@@ -198,7 +198,7 @@ export async function setTaskAlerts(enabled) {
 }
 ```
 
-Disable the button until the request settles. Reflect success only after host review and subscription. Surface a decline without another prompt. Keep lock-screen text private. Handle the local task route even if the task no longer exists. Turn off only the selected rule. A device disconnect affects more than one preference.
+Disable the button until the request settles. Reflect success only after the subscription. Surface a decline without another prompt. Keep lock-screen text private. Handle the local task route even if the task no longer exists. Turn off only the selected rule. A device disconnect affects more than one preference.
 
 ## Build a live interface
 
@@ -206,7 +206,7 @@ Import `shell:dot` and put `data-dot` on the themed container. Both UI shells of
 
 ## Schedule a reminder
 
-Use `intents` from `shell:bridge` on a signed-in promoted app. Preview before creating. Ask separately about device delivery in a user gesture. Re-read the revision after each change.
+Use `intents` from `shell:bridge` on a signed-in promoted app. Create from the person's tap, without a confirmation step. The host shows the browser's permission prompt if it is still unanswered. The reminder reaches every device where that person has allowed notifications. Re-read the revision after each change.
 
 ```js
 const definition = {
@@ -214,12 +214,10 @@ const definition = {
   trigger: { after: '30m' },
   action: { notify: { title: 'Take a break', url: '/' } },
 }
-const preview = await intents.preview(definition)
-// Show preview.occurrences before the user confirms.
 const saved = await intents.create(definition)
 ```
 
-Use `intents.inspect(id)` and `intents.history(id)` for status. `intents.cancel(id, revision)` ends the schedule. Add `server: 'artifacts'` and `task: { storeId, collection: 'todos', id }` to tie a reminder to an open task. Declare `get_record` and the exact store prefix. Never assume a browser grant enables delivery on another installation.
+Use `intents.preview(definition)` to list upcoming dates for a repeat. Use `intents.inspect(id)` and `intents.history(id)` for status. `intents.cancel(id, revision)` ends the schedule. Add `server: 'artifacts'` and `task: { storeId, collection: 'todos', id }` to tie a reminder to an open task. Declare `get_record` and the exact store prefix. If `notifications.permission()` is `denied`, say that this device stays silent.
 
 ## Package a server
 

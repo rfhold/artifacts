@@ -274,8 +274,7 @@
         <p role="alert">{reason.message}</p>
       {/await}
       <p>Only the active promoted version serves calls. Only the owner can publish externally.
-        External access requires <code>"external": true</code> in <code>artifact.json</code> and endpoint OAuth consent.
-        Server changes can require fresh consent.</p>
+        External access requires <code>"external": true</code> in <code>artifact.json</code>. Clients sign in with OAuth.</p>
     </div>
   {/if}
   {#if number !== artifact.versions.length}
@@ -346,7 +345,7 @@
       <fieldset>
         <legend>Progressive web app</legend>
         <label><input type="checkbox" name="pwa" checked={version?.pwa?.enabled ?? true} /> Enable installation when promoted</label>
-        <label><input type="checkbox" name="notifications" checked={version?.pwa?.enabled === true && (version.pwa.notifications === undefined || version.pwa.notifications === true)} /> Allow the installed app to request notifications and reminders</label>
+        <label><input type="checkbox" name="notifications" checked={version?.pwa?.notifications ?? true} /> Notifications and reminders</label>
         <TextField name="appName" label="App name (defaults to title)" value={version?.pwa?.name} />
         <TextField name="shortName" label="Short name" value={version?.pwa?.shortName} />
         <label>Display

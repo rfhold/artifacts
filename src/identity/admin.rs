@@ -209,7 +209,6 @@ async fn revoke_access(db: &mut PgConnection, id: &str) -> sqlx::Result<()> {
            UPDATE builds SET status='cancelled',finished_at=now(),error='Account access revoked'
            WHERE actor=$1 AND status IN ('queued','running') RETURNING id)
          UPDATE promotions SET pending=NULL WHERE pending IN (SELECT id FROM cancelled)",
-        "UPDATE artifact_consents SET decision='revoked',updated_at=now() WHERE actor=$1 AND decision='approved'",
     ] {
         sqlx::query(statement).bind(id).execute(&mut *db).await?;
     }

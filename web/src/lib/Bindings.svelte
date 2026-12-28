@@ -67,13 +67,12 @@
         <p>This version has no artifact.json. Use Add server in the file editor to create an endpoint.</p>
       {/if}
       {#if endpointBinding(row.connectionId)}
-        <p class="consent">
-          <strong>Caller consent required.</strong>
+        <p class="note">
           Each caller needs view access to the active promoted endpoint.
           {#if other}
             Cross-artifact calls cannot use the target’s stores, MCP connections or event streams.
           {:else}
-            The caller must approve delegated access to stores and connections. Server changes can require fresh consent.
+            Calls use the caller’s own stores and connections.
           {/if}
           Limit operations and tool names to the stated purpose.
         </p>
@@ -113,7 +112,6 @@
   div { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px }
   input:not([type=checkbox]),select { padding:9px; background:var(--plate); color:var(--ink); border:1px solid var(--line); border-radius:var(--radius); min-width:0 }
   small { color:var(--muted) }
-  .consent { padding:12px; border-left:3px solid var(--system); background:var(--tint) }
-  .consent strong { color:var(--ink) }
+  .note { padding:12px; border-left:3px solid var(--system); background:var(--tint) }
   .check { font-weight:400; font-size:14px }
 </style>

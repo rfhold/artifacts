@@ -124,44 +124,6 @@ pub async fn agent(State(db): State<PgPool>, req: Request, next: Next) -> Respon
     }
 }
 
-pub fn manifest(version: &Value) -> Value {
-    let mut result = json!({"bindings":{},"publicAccess":version["access"]["publicAccess"]});
-    if crate::endpoints::declared(version) {
-        for file in version["files"].as_array().into_iter().flatten() {
-            if let Some(path) = file["path"]
-                .as_str()
-                .filter(|p| crate::endpoints::private(p))
-            {
-                result["server"][path] = file["data"]["sha256"].clone();
-            }
-        }
-    }
-    if let Ok(bindings) = launch::bindings(version) {
-        for mut b in bindings {
-            b.operations.sort_unstable();
-            b.operations.dedup();
-            b.tools.sort();
-            b.tools.dedup();
-            b.resource_prefixes.sort();
-            b.resource_prefixes.dedup();
-            let alias = b.alias.clone();
-            let operations = b
-                .operations
-                .iter()
-                .filter_map(|op| BridgeOperation::try_from(*op).ok())
-                .map(|op| op.as_str_name())
-                .collect::<Vec<_>>();
-            result["bindings"][&alias] = json!({"grant":b,"operations":operations,"purpose":version["access"]["purposes"][&alias]});
-        }
-    }
-    if let Some(imports) = version["imports"].as_object() {
-        for (alias, pin) in imports {
-            result["imports"][alias] = json!({"artifactId":pin["artifactId"],"requirements":pin["requirements"],"bindings":pin["bindings"]});
-        }
-    }
-    result
-}
-
 pub fn public_bindings(version: &Value) -> Result<Vec<Binding>, Status> {
     let invalid =
         || Status::invalid_argument("Public access requires explicit store targets and operations");

@@ -8,7 +8,7 @@ For each action, trace the request through these checks:
 | Agent MCP scopes | Which tools the agent can use as the user. The user's own rights still apply. |
 | Artifact access control list (ACL) | Who can launch, import, edit or administer the artifact. |
 | Version bindings | Which MCP operations, tools and destinations the app can request. |
-| Browser consent and OAuth | Whether the user approves this app's request and authorizes each external account. |
+| Connected accounts | Which external servers the person has signed in to. Apps have no approval step of their own. |
 | Store policy | Which records, fields or objects the actor can access, even through another client. |
 
 A successful owner preview proves little about a visitor's access. Check each audience separately.
@@ -129,9 +129,7 @@ Resource prefixes do not constrain arbitrary external tool arguments.
 Select only the necessary subset. A dependency alias retains its pin restrictions.
 
 Each user authorizes a shared OAuth connection separately. Keep credentials on the server.
-For `CONSENT_REQUIRED`, direct the user to the browser access review.
-**Connect** authorizes the account; **Allow** approves the app request. The user can deny it.
-A change to purposes, destinations, grants or store mappings can require fresh consent.
+If an account isn't connected, the app opens and the shell offers **Connect**. Handle a failed call to that server in the app.
 
 ## Protect records at the store
 

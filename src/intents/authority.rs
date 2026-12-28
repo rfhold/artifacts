@@ -1,5 +1,5 @@
 use super::{Result, denied, identifier, invalid, only};
-use crate::{OWNER, access, bridge, consent, events, internal, launch, rpc, stores};
+use crate::{OWNER, access, bridge, events, internal, launch, rpc, stores};
 use rpc::store_service_server::StoreService;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -13,7 +13,7 @@ fn store_id(v: &Value) -> Result<Uuid> {
         .ok_or_else(invalid)
 }
 
-pub(super) fn purpose<'a>(version: &'a Value, def: &Value) -> Result<&'a str> {
+pub(super) fn supports(version: &Value, def: &Value) -> Result<()> {
     let alias = def["server"].as_str().unwrap_or("artifacts");
     let binding = launch::bindings(version)?
         .into_iter()
@@ -42,10 +42,7 @@ pub(super) fn purpose<'a>(version: &'a Value, def: &Value) -> Result<&'a str> {
         }
         bridge::authorize(&binding, "events/stream", event)?;
     }
-    version["access"]["purposes"][alias]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(denied)
+    Ok(())
 }
 
 pub(super) async fn conditions(db: &PgPool, actor: &str, def: &Value) -> Result<()> {
@@ -91,25 +88,15 @@ pub(super) async fn conditions(db: &PgPool, actor: &str, def: &Value) -> Result<
     .await
 }
 
-pub(super) async fn current(
-    db: &PgPool,
-    actor: &str,
-    artifact: Uuid,
-    def: &Value,
-    granted: &str,
-) -> Result<()> {
+pub(super) async fn current(db: &PgPool, actor: &str, artifact: Uuid, def: &Value) -> Result<()> {
     let version:Value=sqlx::query_scalar("SELECT d.body->'versions'->(b.version-1)
         FROM documents d JOIN promotions p ON p.artifact_id=d.id JOIN builds b ON b.id=p.active AND b.artifact_id=d.id AND b.status='succeeded'
         JOIN users u ON u.id=$1 AND NOT u.suspended
         WHERE d.owner_id=$2 AND d.kind='artifact' AND d.id=$3 AND can_access(d.principal,d.acl,$1,'view')")
         .bind(actor).bind(OWNER).bind(artifact).fetch_optional(db).await.map_err(internal)?.ok_or_else(denied)?;
-    if !crate::pwa::device_features(&version)
-        || purpose(&version, def)? != granted
-        || !consent::approved_checked(db, actor, artifact, &version)
-            .await
-            .map_err(|_| tonic::Status::unavailable("Consent lookup unavailable"))?
-    {
+    if !crate::pwa::device_features(&version) {
         return Err(denied());
     }
+    supports(&version, def)?;
     conditions(db, actor, def).await
 }

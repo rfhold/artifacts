@@ -122,37 +122,12 @@ impl Todo {
             .execute(&db)
             .await?;
 
-        let mut consent = access::manifest(&version);
-        consent["destinations"]["todo"] =
-            json!({"endpoint":"self","auth":"Artifact access and separate server consent"});
         for (actor, token) in [("alice", "A"), ("bob", "B")] {
-            sqlx::query("INSERT INTO artifact_consents(actor,artifact_id,manifest,decision) VALUES ($1,$2,$3,'approved')")
-                .bind(actor).bind(id).bind(&consent).execute(&db).await?;
-            assert!(consent::approved(&db, actor, id, &version).await);
             sqlx::query("INSERT INTO mcp_grants(id,user_id,client_id,redirect_uri,resource,scopes,challenge,allow_refresh,access_hash,access_expires_at,expires_at)
                 VALUES ($1,$2,'fixture','http://localhost/cb',$3,'{endpoint:read,endpoint:call}','',false,$4,now()+interval '1 hour',now()+interval '1 hour')")
                 .bind(Uuid::new_v4()).bind(actor).bind(format!("{}/mcp/{id}", identity::origin()))
                 .bind(Sha256::digest(token.repeat(43)).to_vec()).execute(&db).await?;
         }
-        sqlx::query(
-            "UPDATE artifact_consents SET manifest='{}',trusted_owner='alice' WHERE artifact_id=$1 AND actor='alice'",
-        )
-        .bind(id)
-        .execute(&db)
-        .await?;
-        assert!(!consent::approved(&db, "alice", id, &version).await);
-        sqlx::query("UPDATE artifact_consents SET manifest=jsonb_build_object('destinations',$2::jsonb) WHERE artifact_id=$1 AND actor='alice'")
-            .bind(id).bind(&consent["destinations"]).execute(&db).await?;
-        for (owner, expected) in [("bob", false), ("alice", true)] {
-            sqlx::query("UPDATE artifact_consents SET trusted_owner=$2 WHERE artifact_id=$1 AND actor='alice'").bind(id).bind(owner).execute(&db).await?;
-            assert_eq!(
-                consent::approved(&db, "alice", id, &version).await,
-                expected
-            );
-        }
-        let mut draft = version.clone();
-        draft["title"] = json!("Unpublished");
-        assert!(!consent::approved(&db, "alice", id, &draft).await);
         let session = Sha256::digest(b"todo fixture").to_vec();
         sqlx::query("INSERT INTO browser_sessions(token_hash,user_id,origin,expires_at) VALUES ($1,'alice',$2,now()+interval '1 hour')")
             .bind(&session).bind(identity::origin()).execute(&db).await?;
@@ -282,7 +257,7 @@ async fn todo_through_launch_and_external_mcp() -> anyhow::Result<()> {
         .fetch_all(db).await?;
     assert_eq!(events, [json!({}), json!({})]);
 
-    // Bob has artifact access and consent, but neither Alice's launch nor her store.
+    // Bob has artifact access, but neither Alice's launch nor her store.
     let stolen = todo
         .internal("bob", "resources/read", read.clone())
         .await
@@ -297,12 +272,10 @@ async fn todo_through_launch_and_external_mcp() -> anyhow::Result<()> {
         .await?;
     assert_eq!(resource(&list)?["records"].as_array().unwrap().len(), 2);
 
-    sqlx::query(
-        "UPDATE artifact_consents SET decision='revoked' WHERE actor='alice' AND artifact_id=$1",
-    )
-    .bind(todo.id)
-    .execute(db)
-    .await?;
+    sqlx::query("UPDATE documents SET principal='carol' WHERE id=$1")
+        .bind(todo.id)
+        .execute(db)
+        .await?;
     let revoked = todo
         .internal("alice", "resources/read", read.clone())
         .await
