@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@artifacts/dot':
+        specifier: file:../../packages/dot
+        version: file:../../packages/dot(svelte@5.60.2)
       '@artifacts/editor':
         specifier: file:../../packages/editor
         version: file:../../packages/editor(@codemirror/autocomplete@6.20.4)(@codemirror/language@6.13.1)(@lezer/common@1.5.7)(@lezer/highlight@1.2.5)(@lezer/javascript@1.5.8)(@lezer/lr@1.4.13)(svelte@5.60.2)
@@ -29,6 +32,11 @@ importers:
         version: 8.4.2
 
 packages:
+
+  '@artifacts/dot@file:../../packages/dot':
+    resolution: {directory: ../../packages/dot, type: directory}
+    peerDependencies:
+      svelte: ^5.59.1
 
   '@artifacts/editor@file:../../packages/editor':
     resolution: {directory: ../../packages/editor, type: directory}
@@ -820,6 +828,10 @@ packages:
     resolution: {integrity: sha512-msJxIvYDYcoNL+PJsu+7qmpDWsYmAxTY+2TNYXXF0hzBzBk0BMecOqDOG/EckUoKCuKwObfbugIl8QpqHDXeFA==}
 
 snapshots:
+
+  '@artifacts/dot@file:../../packages/dot(svelte@5.60.2)':
+    dependencies:
+      svelte: 5.60.2
 
   '@artifacts/editor@file:../../packages/editor(@codemirror/autocomplete@6.20.4)(@codemirror/language@6.13.1)(@lezer/common@1.5.7)(@lezer/highlight@1.2.5)(@lezer/javascript@1.5.8)(@lezer/lr@1.4.13)(svelte@5.60.2)':
     dependencies:

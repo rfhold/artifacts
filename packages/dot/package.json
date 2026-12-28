@@ -1,0 +1,20 @@
+{
+  "name": "@artifacts/dot",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "peerDependencies": { "svelte": "^5.59.1" },
+  "exports": {
+    "./dot": "./dot.ts",
+    "./controls": "./controls.ts",
+    "./charts": "./charts.ts",
+    "./time": "./time.ts",
+    "./live": "./live.ts",
+    "./input": "./input.ts",
+    "./motion": "./motion.ts",
+    "./layout": "./layout.ts",
+    "./spatial": "./spatial.ts",
+    "./media": "./media.ts",
+    "./feedback": "./feedback.ts"
+  }
+}

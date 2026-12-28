@@ -1,0 +1,84 @@
+@font-face { font-family: DotDisplay; src: url('./fonts/Dots.woff2'); font-display: swap }
+@font-face { font-family: DotSans; src: url('./fonts/NotoSans-Regular.woff2'); font-display: swap }
+@font-face { font-family: DotSans; src: url('./fonts/NotoSans-Medium.woff2'); font-weight: 500; font-display: swap }
+@font-face { font-family: DotMono; src: url('./fonts/NotoSansMono-Regular.woff2'); font-display: swap }
+
+[data-dot] {
+  color-scheme: dark;
+  --canvas: #000;
+  --surface: #09090b;
+  --plate: #111114;
+  --tint: #17181b;
+  --ink: #f1f3f7;
+  --text: #c4c7cd;
+  --muted: #9599a2;
+  --border: #1c1d20;
+  --line: #ffffff21;
+  --accent: #faf5eb;
+  --on-accent: #000;
+  --system: #b3c7e6;
+  --danger: #ff7a69;
+  --radius: 10px;
+  --panel-radius: 16px;
+  --gap: 16px;
+  --dots: DotDisplay, DotSans, sans-serif;
+  --mono: DotMono, monospace;
+  --target: 36px;
+  font: .9375rem/1.55 DotSans, system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
+  accent-color: var(--accent);
+  overflow-wrap: anywhere;
+}
+[data-dot], [data-dot] * { box-sizing: border-box }
+[data-dot] :where(h1,h2,p,figure) { margin: 0 }
+[data-dot] h1 { font: clamp(1.67em,5vw,2em)/1.25 var(--dots); color: var(--accent) }
+[data-dot] :where(code,pre,output) { font-family: var(--mono) }
+[data-dot] :where(a,[role=status]) { color: var(--system) }
+[data-dot] [role=alert] { color: var(--danger) }
+[data-dot] :where(button,input,select,textarea) { max-width: 100%; font: inherit; color: inherit }
+[data-dot] :where(button,select,input[type=range],summary) { min-height: var(--target); cursor: pointer }
+[data-dot] button {
+  min-width: var(--target);
+  border-radius: var(--radius);
+  border: 1px solid var(--muted);
+  padding: .3em .8em;
+  color: var(--ink);
+  background: var(--tint);
+}
+[data-dot] :is([aria-pressed=true],[aria-checked=true]) { color: var(--on-accent); background: var(--accent) }
+[data-dot] :disabled { color: var(--muted); cursor: default }
+[data-dot] :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+[data-dot].dot-panel, [data-dot] :where(.dot-panel,dialog) {
+  display: grid;
+  gap: var(--gap);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  padding: var(--gap);
+}
+[data-dot] dialog:not([open]) { display: none }
+[data-dot] dialog::backdrop { background: #000a }
+[data-dot] dialog.dot-drawer { margin: 0 0 0 auto; width: min(25rem,100%); height: 100dvh; max-height: 100dvh; align-content: start }
+[data-dot] .dot-split { display: grid; grid-template-columns: minmax(12rem,1fr) minmax(0,2fr); gap: var(--gap) }
+[data-dot] .dot-split > * { min-width: 0 }
+[data-dot] .dot-dock { position: sticky; bottom: 0; padding-bottom: env(safe-area-inset-bottom); background: var(--surface) }
+[data-dot] .dot-shelf { display: flex; gap: var(--gap); overflow-x: auto; scroll-snap-type: x proximity; padding: 5px }
+[data-dot] .dot-shelf > * { flex: none; max-width: 100%; scroll-snap-align: start }
+[data-dot] .dot-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem }
+[data-dot] .dot-dial { touch-action: none; cursor: grab; max-width: 100%; color: var(--system) }
+[data-dot] .dot-chart { display: block; width: 100%; color: var(--system); touch-action: pan-y }
+[data-dot] .dot-chart + input { width: 100%; margin: 0 }
+[data-dot] .dot-toast { position: fixed; inset: auto 1rem 1rem auto; max-width: calc(100% - 2rem); z-index: 1 }
+@media (max-width: 42rem) {
+  [data-dot] .dot-split { grid-template-columns: minmax(0,1fr) }
+  [data-dot] dialog.dot-drawer { margin: auto 0 0; max-height: 85dvh; width: 100%; max-width: none }
+}
+@media (pointer: coarse) { [data-dot] { --target: 44px } }
+@media (prefers-reduced-motion: no-preference) { [data-dot] button { transition: background-color .15s } }
+@media (forced-colors: active) {
+  [data-dot] :focus-visible { outline-color: Highlight }
+  [data-dot] :is([aria-pressed=true],[aria-checked=true]) { border: 3px double Highlight }
+  [data-dot] svg { color: CanvasText }
+}

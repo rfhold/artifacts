@@ -65,7 +65,18 @@ struct Constraint {
     name: String,
     arguments: Value,
     #[serde(default)]
-    numbers: std::collections::BTreeMap<String, [f64; 2]>,
+    numbers: std::collections::BTreeMap<String, [serde_json::Number; 2]>,
+}
+
+fn decimal(n: &serde_json::Number) -> Option<bigdecimal::BigDecimal> {
+    let text = n.as_str();
+    if text.len() > 4096 {
+        return None;
+    }
+    let value = text.parse::<bigdecimal::BigDecimal>().ok()?;
+    (value.fractional_digit_count().unsigned_abs() <= 8192
+        && n.as_f64()?.abs() < 9_007_199_254_740_992.0)
+        .then_some(value)
 }
 
 pub(crate) fn valid_constraints(b: &Binding) -> bool {
@@ -77,9 +88,9 @@ pub(crate) fn valid_constraints(b: &Binding) -> bool {
                         && !c.name.is_empty()
                         && c.arguments.is_object()
                         && c.numbers.iter().all(|(key, [min, max])| {
-                            min.abs() < 9_007_199_254_740_992.0
-                                && max.abs() < 9_007_199_254_740_992.0
-                                && min <= max
+                            decimal(min)
+                                .zip(decimal(max))
+                                .is_some_and(|(min, max)| min <= max)
                                 && key.starts_with('/')
                                 && key.split('/').skip(1).all(crate::graph::alias)
                                 && c.arguments.pointer(key).is_none()
@@ -104,7 +115,14 @@ fn matches_constraint(c: &Constraint, method: &str, p: &Value) -> bool {
     let mut expected = c.arguments.clone();
     for (path, [min, max]) in &c.numbers {
         if let Some(v) = args.pointer(path) {
-            if !v.as_f64().is_some_and(|n| (*min..=*max).contains(&n)) {
+            let Some((low, high)) = decimal(min).zip(decimal(max)) else {
+                return false;
+            };
+            if !v
+                .as_number()
+                .and_then(decimal)
+                .is_some_and(|n| (low..=high).contains(&n))
+            {
                 return false;
             }
             let Some((parent, key)) = path.rsplit_once('/') else {
@@ -435,6 +453,9 @@ fn exact_grants_reject_other_actions_targets_and_extra_arguments() {
     let b=Binding{operations:vec![3,6,9],constraints:vec![json!({"method":"tools/call","name":"execute","arguments":args,"numbers":{"/input/brightness_pct":[0,100]}}).to_string()],resource_prefixes:vec!["=smarthome://entities".into()],..Default::default()};
     assert!(valid_constraints(&b));
     let mut p = json!({"name":"execute","arguments":args});
+    p["arguments"]["input"]["brightness_pct"] =
+        serde_json::from_str("100.00000000000000001").unwrap();
+    assert!(authorize(&b, "tools/call", &p).is_err());
     let mut unsafe_range = b.clone();
     unsafe_range.constraints[0] =
         unsafe_range.constraints[0].replace("[0,100]", "[0,9007199254740993]");

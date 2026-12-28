@@ -28,6 +28,7 @@ fn main() -> std::io::Result<()> {
         let mut hash = Sha256::new();
         for path in [
             "builder/compile.mjs",
+            "packages/dot",
             "packages/editor",
             "packages/geometry",
             "packages/pdf",

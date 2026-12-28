@@ -24,6 +24,10 @@ const svelte = require('@sveltejs/vite-plugin-svelte').svelte({
 const framework = solid && require('vite-plugin-solid')({ babel: { inputSourceMap: false } })
 const main = join(shell, solid ? 'main.tsx' : 'main.ts')
 const starter = solid ? './App' : './App.svelte'
+const dot = new Map(['dot', 'controls', 'charts', 'time', 'media', 'feedback', 'spatial',
+  'motion', 'input', 'layout'].map(name => [`shell:${name}`,
+  solid && ['controls', 'charts', 'time'].includes(name)
+    ? join(shell, `${name}.tsx`) : require.resolve(`@artifacts/dot/${name}`)]))
 const runtime = solid
   ? /^solid-js(?:\/(?:web|store|universal|h))?$/
   : /^svelte(?:\/(?:internal\/[a-z-]+(?:\/[a-z-]+)?|store|transition|motion|animate|easing|reactivity|events|attachments))?$/
@@ -108,6 +112,8 @@ const graph = {
     if (!owner) return
     if (source === '\0vite/preload-helper.js') return
     if (source === 'shell:bridge') return bridge
+    if (source === 'shell:live') return '\0' + source
+    if (dot.has(source)) return dot.get(source)
     if (source === 'shell:navigation') return join(shell, '../bridge/navigation.mjs')
     if (source === 'shell:context') return join(shell, '../bridge/context.mjs')
     if (source === 'shell:editor') return join(shell, solid ? 'editor.tsx' : 'editor.ts')
@@ -122,6 +128,12 @@ const graph = {
     throw new Error(`Unsupported import in ${owner.file}: ${source}`)
   },
   async load(id) {
+    if (id === '\0shell:live') {
+      return `import { mcp } from ${JSON.stringify(bridge)}
+        import { createLive } from ${JSON.stringify(require.resolve('@artifacts/dot/live'))}
+        export const live = createLive(mcp)
+        export const resource = live.resource`
+    }
     if (id === '\0shell:config') {
       const json = JSON.stringify(modules[root].config ?? {})
       return `export const config = JSON.parse(${JSON.stringify(json)})`

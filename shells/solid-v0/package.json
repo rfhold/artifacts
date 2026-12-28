@@ -5,6 +5,7 @@
   "packageManager": "pnpm@11.29.1",
   "scripts": { "build": "vite build", "dev": "vite" },
   "dependencies": {
+    "@artifacts/dot": "file:../../packages/dot",
     "@artifacts/editor": "file:../../packages/editor",
     "@artifacts/geometry": "file:../../packages/geometry",
     "@artifacts/pdf": "file:../../packages/pdf",

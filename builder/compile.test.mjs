@@ -318,6 +318,8 @@ for (const shell of ['solid-v0', 'svelte-v0']) {
     assert.doesNotMatch(main, /shell:bridge/)
     assert.doesNotMatch(main, /do-not-load|dynamic-library/)
     assert.ok(chunks.every(code => !code.includes('THREE.WebGLRenderer')))
+    assert.ok(chunks.every(code => !code.includes('DotDisplay')))
+    assert.ok((await readdir(assets)).every(file => !file.endsWith('.woff2')))
     assert.ok(chunks.some(code => code.includes('dynamic-library')))
   })
 }
@@ -334,6 +336,10 @@ for (const [source, error] of [
   ['import "shell:editor/private"', /Unsupported import/],
   ['import "shell:geometry/private"', /Unsupported import/],
   ['import "shell:pdf/private"', /Unsupported import/],
+  ['import "shell:controls/private"', /Unsupported import/],
+  ['import "shell:dot?raw"', /Unsupported import/],
+  ['import "shell:intents/private"', /Unsupported import/],
+  ['import "@artifacts/dot/live"', /Unsupported import/],
   ['import "pdfjs-dist"', /Unsupported import/],
   ['import "three"', /Unsupported import/],
   ['import "@artifacts/editor"', /Unsupported import/],
