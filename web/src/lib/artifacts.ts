@@ -57,7 +57,7 @@ type Metadata = {
   bindings?: ServerBinding[]
   title: string
   shellId: string
-  pwa?: { enabled: boolean; name: string; shortName?: string; icon?: string; themeColor?: string; display?: string }
+  pwa?: { enabled: boolean; notifications?: boolean; name: string; shortName?: string; icon?: string; themeColor?: string; display?: string }
   entry: string
   requirements?: Requirements
   imports?: Record<string, Pin>

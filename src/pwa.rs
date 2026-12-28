@@ -18,10 +18,91 @@ fn denied() -> Status {
     Status::unauthenticated("Session or build changed. Reload the promoted app.")
 }
 
+pub fn device_features(version: &Value) -> bool {
+    let p = &version["pwa"];
+    version["shellId"] != "mcp-v1"
+        && p["enabled"] == true
+        && p.get("notifications").is_none_or(|v| v == true)
+}
+
+// Installation defaults do not opt the saved version into notification APIs.
+pub fn settings(version: &Value) -> std::borrow::Cow<'_, Value> {
+    use std::borrow::Cow;
+    if version["shellId"] == "mcp-v1" {
+        return Cow::Owned(json!({"enabled":false}));
+    }
+    if !version["pwa"].is_null() {
+        return Cow::Borrowed(&version["pwa"]);
+    }
+    let title = version["title"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Artifacts");
+    Cow::Owned(json!({"enabled":true,"name":title,"display":"standalone"}))
+}
+
+#[test]
+fn install_defaults_preserve_device_opt_in_and_saved_settings() {
+    let snapshot = json!({"title":"Ink & Paper","shellId":"svelte-v0"});
+    let settings = settings(&snapshot);
+    assert_eq!(settings["name"], "Ink & Paper");
+    assert_eq!(settings["enabled"], true);
+    assert!(snapshot["pwa"].is_null());
+    assert!(!device_features(&snapshot));
+    assert!(!device_features(
+        &json!({"pwa":{"enabled":true,"notifications":false}})
+    ));
+    assert!(device_features(&json!({"pwa":{"enabled":true}})));
+    assert!(device_features(
+        &json!({"pwa":{"enabled":true,"notifications":true}})
+    ));
+    for saved in [
+        json!({"enabled":false}),
+        json!({"enabled":true,"name":"Custom","display":"fullscreen"}),
+    ] {
+        assert_eq!(*self::settings(&json!({"pwa":saved})), saved);
+    }
+    assert_eq!(
+        self::settings(&json!({"shellId":"mcp-v1"}))["enabled"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn default_manifest_and_worker_use_the_promoted_app() {
+    let snapshot = json!({"title":"Ink & Paper","shellId":"solid-v0"});
+    let look = crate::appearance::Appearance::new(&snapshot);
+    let build = Uuid::new_v4();
+    let response = |path| asset(path, &settings(&snapshot), &look, build).unwrap();
+    let bytes = axum::body::to_bytes(response("/manifest.webmanifest").into_body(), 4096)
+        .await
+        .unwrap();
+    let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(manifest["name"], "Ink & Paper");
+    assert_eq!(manifest["display"], "standalone");
+    for (index, size) in [192, 512].into_iter().enumerate() {
+        assert_eq!(
+            manifest["icons"][index]["src"],
+            format!("/_pwa/{size}.png?v={build}")
+        );
+    }
+    assert_eq!(response("/_pwa/worker.js").status(), StatusCode::OK);
+    let malformed = json!({"pwa":{"enabled":true,"name":"App","notifications":null}});
+    assert!(validate(&malformed).is_err());
+    assert!(!device_features(&malformed));
+}
+
 pub fn validate(version: &Value) -> Result<(), Status> {
     let Some(p) = version.get("pwa") else {
         return Ok(());
     };
+    if p.get("notifications")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(Status::invalid_argument(
+            "Expected a boolean for PWA notifications",
+        ));
+    }
     if p["enabled"] != true {
         return Ok(());
     }
@@ -188,7 +269,7 @@ async fn dispatch(
     }
     access::as_actor(actor.clone(), async {
         let public = actor == "public";
-        let enabled = !public && snapshot["pwa"]["enabled"] == true;
+        let enabled = !public && device_features(&snapshot);
         if !enabled && !matches!(action, "session" | "call" | "stream") {
             return Err(denied());
         }

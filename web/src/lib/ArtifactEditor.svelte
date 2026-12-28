@@ -210,10 +210,10 @@
       pageTitle: field('pageTitle') || undefined, icon: field('icon') || undefined,
       themeColor: field('themeColor'), backgroundColor: field('backgroundColor'),
     }
-    const pwa = data.has('pwa') ? {
+    const pwa = shellId === 'mcp-v1' ? undefined : data.has('pwa') ? {
       enabled: true, name: field('appName') || field('title'), shortName: field('shortName') || undefined,
-      display: field('display'),
-    } : undefined
+      display: field('display'), notifications: data.has('notifications'),
+    } : { enabled: false, name: field('title') }
     const fields = { title: field('title'), shellId: field('shellId'), entry: field('entry'), requirements, imports, exports, bindings, access, config, appearance, pwa }
     if (!shell || !shell.entryExtensions.some(ext => fields.entry.endsWith(ext))) {
       error = shell ? `Entry must end in ${shell.entryExtensions.join(' or ')}.` : 'Choose a shell.'
@@ -255,7 +255,7 @@
     <span>{artifact.promoted ? `v${artifact.promoted} live` : 'Not promoted'}</span>
     <Button label="Settings" variant="secondary" onclick={() => select(number, version?.entry, true)} />
     <Sharing kind="artifact" id={artifact.id} disabled={busy} />
-    {#if origin && artifact.promoted && artifact.versions[artifact.promoted - 1]?.pwa?.enabled}
+    {#if origin && artifact.promoted && artifact.versions[artifact.promoted - 1]?.shellId !== 'mcp-v1' && artifact.versions[artifact.promoted - 1]?.pwa?.enabled !== false}
       <a href={origin}>Open PWA</a>
     {/if}
     {#if origin}
@@ -342,9 +342,11 @@
         <label>Theme <input type="color" name="themeColor" value={(version?.appearance ?? version?.pwa)?.themeColor ?? '#162235'} /></label>
         <label>Background <input type="color" name="backgroundColor" value={version?.appearance?.backgroundColor ?? '#ffffff'} /></label>
       </fieldset>
+      {#if shellId !== 'mcp-v1'}
       <fieldset>
         <legend>Progressive web app</legend>
-        <label><input type="checkbox" name="pwa" checked={version?.pwa?.enabled} /> Enable installation when promoted</label>
+        <label><input type="checkbox" name="pwa" checked={version?.pwa?.enabled ?? true} /> Enable installation when promoted</label>
+        <label><input type="checkbox" name="notifications" checked={version?.pwa?.enabled === true && (version.pwa.notifications === undefined || version.pwa.notifications === true)} /> Allow the installed app to request notifications and reminders</label>
         <TextField name="appName" label="App name (defaults to title)" value={version?.pwa?.name} />
         <TextField name="shortName" label="Short name" value={version?.pwa?.shortName} />
         <label>Display
@@ -354,6 +356,7 @@
         </label>
         <small>Install the promoted app directly from its URL on HTTPS or localhost.</small>
       </fieldset>
+      {/if}
       {#if artifact && origin}
         <small>Access rules apply to the promoted version at {origin}. A reset clears browser sessions and notification rules.</small>
         <Button label="Reset browser sessions" variant="secondary" onclick={resetBrowsers} />

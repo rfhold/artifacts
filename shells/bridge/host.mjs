@@ -25,7 +25,7 @@ url.searchParams.set('__build', buildId)
 url.searchParams.set('__frame', window.__artifactFrame)
 window.__artifactBuild = `${buildId}.${window.__artifactDevice}`
 const jobs = new Map()
-const device = window.__installable ? { ...notifications, subscribe, intent, disconnect } : {}
+const device = window.__deviceFeatures ? { ...notifications, subscribe, intent, disconnect } : {}
 let reviewing = false
 
 async function request(route, body) {

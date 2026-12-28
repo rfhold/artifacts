@@ -672,15 +672,22 @@ and tool calls, and cancels pending requests on close. Tool failures can return
 In **Settings → Appearance**, set a page title, theme color, background and
 icon independently of installation. Each version stores these in `appearance`
 (`pageTitle`, `themeColor`, `backgroundColor`, `icon`). Defaults are the
-artifact title, `#162235`, white and the platform icon. Changes to `document.title`
+artifact title, `#162235`, white and an icon generated from the artifact ID. Changes to `document.title`
 update the browser tab. Add an SVG, PNG or WebP under `assets/` and enter its
 path to generate the favicon, Apple touch icon, install and notification icons.
 Use rasters up to 2048 × 2048 (4 MiB) or simple SVG paths (256 KiB).
 Convert text to paths and avoid filters, masks, patterns and embedded images.
-Missing or unreadable files fall back to the platform icon.
+Missing or unreadable files fall back to the generated icon.
 
-To enable installation, choose a name and display mode under **Progressive
-web app**, save and promote. While open, the shell checks for promotions
+Promoted browser apps on their own origin default to standalone installation,
+including public apps. Headless servers and previews have no install page.
+Under **Progressive web app**, customize the name and display mode or turn
+installation off, then save and promote. Automatic installation support alone
+does not enable notification APIs. To request reminders or push, check
+**Allow the installed app to request notifications and reminders**. Existing
+explicitly enabled PWAs retain that setting. Delivery requires sign-in and
+separate approval.
+While open, the shell checks for promotions
 every minute and on resume or reconnect. It downloads the new build into
 the browser cache before offering **Refresh** or **Later** (30 minutes).
 Browsers can suspend background tabs. Reloading requires a connection.

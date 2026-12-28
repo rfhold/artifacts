@@ -251,7 +251,7 @@ async fn bundle(
         _ => None,
     };
     if let Some(size) = size {
-        let png = crate::icons::png(runtime, look.hash, size).await;
+        let png = crate::icons::png(runtime, artifact, look.hash, size).await;
         return Ok((
             [
                 (header::CONTENT_TYPE, "image/png"),
@@ -262,8 +262,9 @@ async fn bundle(
         )
             .into_response());
     }
-    let settings = &version["pwa"];
-    let enabled = hosted && !public && settings["enabled"] == true;
+    let settings = pwa::settings(&version);
+    let install = hosted && settings["enabled"] == true;
+    let enabled = install && !public && pwa::device_features(&version);
     if hosted {
         if uri.path() == "/_pwa/prefetch" {
             let device = device.ok_or(StatusCode::UNAUTHORIZED)?;
@@ -290,7 +291,7 @@ async fn bundle(
             )
                 .into_response());
         }
-        if let Some(response) = pwa::asset(uri.path(), settings, &look, build) {
+        if let Some(response) = pwa::asset(uri.path(), &settings, &look, build) {
             return Ok(response);
         }
         if !name.starts_with("assets/") {
@@ -323,7 +324,7 @@ async fn bundle(
                         .bind(device).fetch_one(db).await.map_err(internal)?;
                     account_status(if paused { "Notifications paused" } else { "" }, false)
                 };
-                let manifest = if enabled {
+                let manifest = if install {
                     r#"<link rel="manifest" crossorigin="use-credentials" href="/manifest.webmanifest">"#
                 } else {
                     ""
@@ -334,7 +335,7 @@ async fn bundle(
                     r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
                 <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}
                 {ACCOUNT_STYLE}</style>
-                <script>window.__artifactsPwa=true;window.__installable={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>
+                <script>window.__artifactsPwa=true;window.__installable={install};window.__deviceFeatures={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>
                 <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>{account}
                 <div id="update" role="status" hidden>Update ready<button id="refresh">Refresh</button><button id="later">Later</button></div></body></html>"#
                 );

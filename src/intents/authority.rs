@@ -103,7 +103,7 @@ pub(super) async fn current(
         JOIN users u ON u.id=$1 AND NOT u.suspended
         WHERE d.owner_id=$2 AND d.kind='artifact' AND d.id=$3 AND can_access(d.principal,d.acl,$1,'view')")
         .bind(actor).bind(OWNER).bind(artifact).fetch_optional(db).await.map_err(internal)?.ok_or_else(denied)?;
-    if version["pwa"]["enabled"] != true
+    if !crate::pwa::device_features(&version)
         || purpose(&version, def)? != granted
         || !consent::approved_checked(db, actor, artifact, &version)
             .await

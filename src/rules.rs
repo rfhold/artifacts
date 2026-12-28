@@ -60,7 +60,7 @@ pub(crate) async fn approved_installation(
         .await
         .map_err(internal)?
         .ok_or_else(denied)?;
-    if snapshot.2["pwa"]["enabled"] != true
+    if !crate::pwa::device_features(&snapshot.2)
         || !consent::approved_checked(db, actor, snapshot.0, &snapshot.2)
             .await
             .map_err(|_| Status::unavailable("Consent lookup unavailable"))?
@@ -236,7 +236,7 @@ fn incompatible(rule: &Value, version: &Value) -> Option<&'static str> {
     let Some(alias) = p["server"].as_str() else {
         return Some("removed");
     };
-    if version["pwa"]["enabled"] != true
+    if !crate::pwa::device_features(version)
         || !launch::bindings(version).is_ok_and(|bindings| {
             binding(&bindings, p).is_ok_and(|b| b.connection_id == rule["connection_id"])
         })

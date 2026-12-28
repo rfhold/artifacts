@@ -8,7 +8,12 @@ const PLATFORM: &[u8] = include_bytes!("app-icon.png");
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 static RENDERS: Semaphore = Semaphore::const_new(2);
 
-pub async fn png(storage: &crate::Storage, hash: Option<&str>, size: u32) -> Vec<u8> {
+pub async fn png(
+    storage: &crate::Storage,
+    artifact: uuid::Uuid,
+    hash: Option<&str>,
+    size: u32,
+) -> Vec<u8> {
     let permit = RENDERS
         .acquire()
         .await
@@ -30,23 +35,39 @@ pub async fn png(storage: &crate::Storage, hash: Option<&str>, size: u32) -> Vec
         source
             .as_deref()
             .and_then(|bytes| render(bytes, size))
-            .unwrap_or_else(|| fallback(size))
+            .unwrap_or_else(|| fallback(artifact, size))
     })
     .await
-    .unwrap_or_else(|_| fallback(size))
+    .unwrap_or_else(|_| fallback(artifact, size))
 }
 
-fn fallback(size: u32) -> Vec<u8> {
-    use std::sync::LazyLock;
-    static ICONS: LazyLock<[Vec<u8>; 3]> = LazyLock::new(|| {
-        [32, 180, 192].map(|size| render(PLATFORM, size).expect("valid platform PNG"))
-    });
-    match size {
-        32 => ICONS[0].clone(),
-        180 => ICONS[1].clone(),
-        192 => ICONS[2].clone(),
-        _ => PLATFORM.to_vec(),
+fn fallback(artifact: uuid::Uuid, size: u32) -> Vec<u8> {
+    let seed = artifact.as_bytes();
+    let color = format!(
+        "#{:02x}{:02x}{:02x}",
+        80 + seed[13] / 2,
+        145 + seed[14] / 3,
+        128 + seed[15] / 2
+    );
+    let mut dots = String::new();
+    for i in 0..9 {
+        if artifact.as_u128() & (1 << (24 + i)) != 0 {
+            let x = 21 + 4 * (i % 3);
+            let y = 40 + 4 * (i / 3);
+            dots.push_str(&format!(r#"<circle cx="{x}" cy="{y}" r="1.35"/>"#));
+        }
     }
+    let source = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <rect width="64" height="64" fill="#101827"/>
+        <path d="M32 9 53 21 32 33 11 21Z" fill="#eff7ff"/>
+        <path d="M11 24 31 36V56L11 44Z" fill="{color}"/>
+        <path d="M53 24 33 36V56L53 44Z" fill="{color}" opacity=".62"/>
+        <g transform="matrix(1 .58 0 1 -4 -15)" fill="#101827">{dots}</g>
+        </svg>"##
+    );
+    svg(source.as_bytes(), size)
+        .unwrap_or_else(|| render(PLATFORM, size).expect("valid platform icon"))
 }
 
 fn render(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
@@ -128,25 +149,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn renders_stored_blob_or_platform_fallback() {
+    async fn renders_stored_blob_or_stable_artifact_fallback() {
+        let id = uuid::Uuid::nil();
+        assert_ne!(fallback(id, 192), fallback(uuid::Uuid::max(), 192));
         let storage = crate::Storage {
             changes: tokio::sync::broadcast::channel(1).0,
             db: sqlx::PgPool::connect_lazy("postgres://localhost/artifacts").unwrap(),
             blobs: std::sync::Arc::new(object_store::memory::InMemory::new()),
         };
         for size in [32, 180, 192, 512] {
-            let image = image::load_from_memory(&png(&storage, None, size).await)
+            let image = image::load_from_memory(&png(&storage, id, None, size).await)
                 .unwrap()
                 .into_rgba8();
             assert_eq!(image.dimensions(), (size, size));
         }
         let key = format!("{}/icon", crate::OWNER).into();
-        assert_eq!(png(&storage, Some("icon"), 32).await, fallback(32));
+        assert_eq!(png(&storage, id, Some("icon"), 32).await, fallback(id, 32));
         storage.blobs.put(&key, "invalid".into()).await.unwrap();
-        assert_eq!(png(&storage, Some("icon"), 32).await, fallback(32));
+        assert_eq!(png(&storage, id, Some("icon"), 32).await, fallback(id, 32));
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>"#;
         storage.blobs.put(&key, svg.into()).await.unwrap();
-        let bytes = png(&storage, Some("icon"), 32).await;
+        let bytes = png(&storage, id, Some("icon"), 32).await;
         let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
         assert_eq!(image.get_pixel(0, 0).0, [255, 0, 0, 255]);
     }
