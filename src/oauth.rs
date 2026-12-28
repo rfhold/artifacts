@@ -28,6 +28,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct Service {
     db: PgPool,
+    pins: Arc<std::collections::HashMap<Uuid, String>>,
     key: Arc<LessSafeKey>,
     http: reqwest::Client,
     pub(crate) mcp_http: reqwest::Client,
@@ -54,6 +55,18 @@ struct Secrets {
     client: Registration,
     verifier: Option<String>,
     grant: Option<Grant>,
+}
+
+impl Secrets {
+    fn disconnected(self) -> Self {
+        Self {
+            client: self.client,
+            pending_client: None,
+            consent_return: None,
+            verifier: None,
+            grant: None,
+        }
+    }
 }
 
 fn now() -> i64 {
@@ -94,6 +107,27 @@ fn associated_data(id: Uuid, actor: &str) -> Vec<u8> {
 }
 
 impl Service {
+    fn check_pin(
+        &self,
+        id: Uuid,
+        remote: &Remote,
+        client: Option<&Registration>,
+    ) -> Result<(), Status> {
+        if let Some(pin) = self.pins.get(&id)
+            && !(remote.auth == "dcr"
+                && remote.force_dcr
+                && client.is_some_and(|c| {
+                    let input = format!("{}\n{}", remote.endpoint, c.client_id);
+                    URL_SAFE_NO_PAD.encode(Sha256::digest(input)) == *pin
+                }))
+        {
+            return Err(Status::failed_precondition(
+                "OAuth registration does not match the operator pin",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn new(db: PgPool) -> anyhow::Result<Self> {
         use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
         let path = env::var("OAUTH_KEY_PATH").unwrap_or_else(|_| ".oauth.key".into());
@@ -123,6 +157,9 @@ impl Service {
             .build()?;
         Ok(Self {
             db,
+            pins: Arc::new(serde_json::from_str(
+                &env::var("ARTIFACTS_OAUTH_PINS").unwrap_or_else(|_| "{}".into()),
+            )?),
             mcp_http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
@@ -234,6 +271,11 @@ impl Service {
         .ok_or_else(missing)?;
         let (mut tx, remote, secrets) = self.lock(id, &actor, Some("pending"), None).await?;
         let (mut secrets, _) = secrets.ok_or_else(missing)?;
+        self.check_pin(
+            id,
+            &remote,
+            Some(secrets.pending_client.as_ref().unwrap_or(&secrets.client)),
+        )?;
         let resume = secrets.consent_return.take();
         secrets.grant = None;
         let valid:bool=sqlx::query_scalar("SELECT expires_at>clock_timestamp() FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND state_hash=$3 AND status='pending' AND actor=$4")
@@ -458,8 +500,10 @@ impl ConnectionService for Service {
         if remote.auth != "dcr" {
             return Err(Status::failed_precondition("Select OAuth first"));
         }
+        self.check_pin(id, &remote, existing.as_ref())?;
         let client =
             Registration::register(&self.http, &remote, &self.callback, existing.as_ref()).await?;
+        self.check_pin(id, &remote, Some(&client))?;
         let flow = Uuid::new_v4();
         let state = URL_SAFE_NO_PAD.encode(random::<32>()?);
         let verifier = URL_SAFE_NO_PAD.encode(random::<32>()?);
@@ -524,15 +568,30 @@ impl ConnectionService for Service {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?.ok_or_else(missing)?;
-        sqlx::query(
-            "DELETE FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND actor=$3",
-        )
-        .bind(OWNER)
-        .bind(id)
-        .bind(&actor)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+        let retained = if self.pins.contains_key(&id) {
+            let bytes:Option<Vec<u8>>=sqlx::query_scalar("SELECT secrets FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND actor=$3 FOR UPDATE")
+                .bind(OWNER).bind(id).bind(&actor).fetch_optional(&mut *tx).await.map_err(internal)?;
+            bytes
+                .and_then(|b| self.open(id, &actor, b).ok())
+                .map(|s| self.seal(id, &actor, &s.disconnected()))
+                .transpose()?
+        } else {
+            None
+        };
+        if let Some(bytes) = retained {
+            sqlx::query("UPDATE connection_oauth SET secrets=$4,grant_id=gen_random_uuid(),flow_id=NULL,state_hash=NULL,expires_at=NULL,status='expired' WHERE owner_id=$1 AND connection_id=$2 AND actor=$3")
+                .bind(OWNER).bind(id).bind(&actor).bind(bytes).execute(&mut *tx).await.map_err(internal)?;
+        } else {
+            sqlx::query(
+                "DELETE FROM connection_oauth WHERE owner_id=$1 AND connection_id=$2 AND actor=$3",
+            )
+            .bind(OWNER)
+            .bind(id)
+            .bind(&actor)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        }
         tx.commit().await.map_err(internal)?;
         Ok(Response::new(DisconnectOAuthResponse {}))
     }
@@ -611,6 +670,7 @@ impl Service {
         let actor = self.actor().await?;
         let id = uuid(id)?;
         let (mut tx, remote, secrets) = self.lock(id, &actor, Some("authorized"), None).await?;
+        self.check_pin(id, &remote, secrets.as_ref().map(|(s, _)| &s.client))?;
         if crate::endpoints::GUEST.try_with(|_| ()).is_ok()
             && provider::url(&remote.endpoint)?
                 .origin()
@@ -690,6 +750,7 @@ mod tests {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         Service {
             db,
+            pins: Default::default(),
             key: Arc::new(LessSafeKey::new(
                 UnboundKey::new(&AES_256_GCM, &[0; 32]).unwrap(),
             )),
@@ -697,6 +758,46 @@ mod tests {
             mcp_http: reqwest::Client::new(),
             callback: "https://example.org/oauth/callback".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn pinned_disconnect_keeps_only_the_registration_and_rejects_replacement() {
+        let mut service = service(PgPool::connect_lazy("postgres://localhost/artifacts").unwrap());
+        let id = Uuid::new_v4();
+        let remote = Remote {
+            endpoint: "https://fixture.invalid/mcp".into(),
+            auth: "dcr".into(),
+            force_dcr: true,
+            display_name: "test".into(),
+            requested_scopes: vec![],
+        };
+        let mut secrets: Secrets = serde_json::from_value(serde_json::json!({
+            "client":{"issuer":"iss","resource":"resource","callback":service.callback,
+                      "client_id":"client","authorization":"auth","token":"token"},
+            "grant":{"access":"private","scopes":[]},"verifier":"private","consent_return":"return"
+        }))
+        .unwrap();
+        Arc::make_mut(&mut service.pins).insert(
+            id,
+            URL_SAFE_NO_PAD.encode(Sha256::digest("https://fixture.invalid/mcp\nclient")),
+        );
+        secrets.pending_client = Some(secrets.client.clone());
+        let mut saved = secrets.disconnected();
+        assert!(
+            saved.grant.is_none()
+                && saved.verifier.is_none()
+                && saved.consent_return.is_none()
+                && saved.pending_client.is_none()
+        );
+        assert!(service.check_pin(id, &remote, Some(&saved.client)).is_ok());
+        assert!(service.check_pin(id, &remote, None).is_err());
+        saved.client.client_id = "other".into();
+        assert!(service.check_pin(id, &remote, Some(&saved.client)).is_err());
+        assert!(
+            service
+                .check_pin(Uuid::new_v4(), &remote, Some(&saved.client))
+                .is_ok()
+        );
     }
 
     #[tokio::test]

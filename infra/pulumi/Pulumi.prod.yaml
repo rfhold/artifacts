@@ -1,4 +1,6 @@
 config:
+  artifacts:oauthPins:
+    fcd45ae1-e851-4cb3-beac-4f9027ec8069: WYx8LNOO1Jc_pBVZmnKlLdKv8nz7vAtYwz1fXy_R1rY
   artifacts:enableEndpoints: "true"
   kubernetes:context: pantheon
   artifacts:namespace: artifacts

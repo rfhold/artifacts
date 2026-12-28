@@ -156,6 +156,7 @@ const webEnv: k8s.types.input.core.v1.EnvVar[] = [
   ...(legacySubject === undefined ? [] : [{ name: "ARTIFACTS_LEGACY_SUBJECT", value: legacySubject }]),
   { name: "MCP_HOST", value: hostname },
   { name: "OAUTH_CALLBACK_URL", value: `${publicUrl}/oauth/callback` },
+  { name: "ARTIFACTS_OAUTH_PINS", value: JSON.stringify(config.getObject<Record<string, string>>("oauthPins") ?? {}) },
   { name: "OAUTH_KEY_PATH", value: "/var/lib/artifacts/oauth.key" },
   { name: "VAPID_SUBJECT", value: publicUrl },
 ];

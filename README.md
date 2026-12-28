@@ -194,7 +194,10 @@ rule, for example:
 
 Once any rule exists, every tool call and event stream must match a rule
 by method, name and complete arguments. `numbers` maps JSON pointers under
-arguments to inclusive ranges for optional numeric fields. Provider
+arguments to inclusive ranges for optional numeric fields. `strings` maps
+required top-level argument names to inclusive UTF-8 byte ranges, for example
+`"strings":{"summary":[1,256],"expected_revision":[43,43]}`. Keep targets
+in `arguments` to restrict the call to an exact device or list. Provider
 validation still applies. Empty constraints retain the original binding
 behavior. Review the exact targets before approving an app.
 
@@ -207,6 +210,15 @@ that the store also grants to `public` are available. OAuth and management
 actions require a signed-in account. On fresh `--composition` examples,
 `--public-feedback` enables anonymous launch of the consumer apps and grants
 only submission and snapshot creation. The inboxes stay private.
+
+Operators can pin an existing dedicated Force DCR registration when the provider
+scopes permissions by client ID. Set `artifacts:oauthPins` in Pulumi to a map
+from connection UUID to the unpadded base64url SHA-256 digest of the exact
+endpoint, one newline and the public client ID. Disconnect discards tokens and
+pending flows but retains that registration for reconnection. Missing or
+replaced registrations block use. To rotate, provision the replacement under
+the same provider restrictions before switching the app to a newly pinned
+connection. A new grant may also need explicit provider approval.
 
 MCP clients discover the authorization server from the `/mcp` challenge.
 Use DCR or an external HTTPS CIMD URL, the exact `/mcp` resource, S256 PKCE

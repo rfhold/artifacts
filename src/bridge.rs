@@ -99,6 +99,8 @@ struct Constraint {
     arguments: Value,
     #[serde(default)]
     numbers: std::collections::BTreeMap<String, [serde_json::Number; 2]>,
+    #[serde(default)]
+    strings: std::collections::BTreeMap<String, [usize; 2]>,
 }
 
 fn decimal(n: &serde_json::Number) -> Option<bigdecimal::BigDecimal> {
@@ -120,6 +122,13 @@ pub(crate) fn valid_constraints(b: &Binding) -> bool {
                     matches!(c.method.as_str(), "tools/call" | "events/stream")
                         && !c.name.is_empty()
                         && c.arguments.is_object()
+                        && c.strings.iter().all(|(key, [min, max])| {
+                            min <= max
+                                && *max <= 4096
+                                && crate::graph::alias(key)
+                                && c.arguments.get(key).is_none()
+                                && !c.numbers.contains_key(&format!("/{key}"))
+                        })
                         && c.numbers.iter().all(|(key, [min, max])| {
                             decimal(min)
                                 .zip(decimal(max))
@@ -140,12 +149,21 @@ fn matches_constraint(c: &Constraint, method: &str, p: &Value) -> bool {
         return false;
     }
     let Some(args) = p.get("arguments") else {
-        return c.arguments == json!({});
+        return c.strings.is_empty() && c.arguments == json!({});
     };
-    if c.numbers.is_empty() {
+    if c.numbers.is_empty() && c.strings.is_empty() {
         return args == &c.arguments;
     }
     let mut expected = c.arguments.clone();
+    for (key, [min, max]) in &c.strings {
+        let Some(text) = args.get(key).and_then(Value::as_str) else {
+            return false;
+        };
+        if !(*min..=*max).contains(&text.len()) {
+            return false;
+        }
+        expected[key] = Value::String(text.into());
+    }
     for (path, [min, max]) in &c.numbers {
         if let Some(v) = args.pointer(path) {
             let Some((low, high)) = decimal(min).zip(decimal(max)) else {
@@ -555,6 +573,29 @@ fn page(cursor: String) -> Value {
     } else {
         json!({"cursor":cursor})
     }
+}
+
+#[test]
+fn required_string_grants_keep_target_and_byte_limits() {
+    let mut b = Binding {
+        operations: vec![3],
+        constraints: vec![json!({"method":"tools/call","name":"add","arguments":{"id":"a"},"strings":{"title":[1,3]}}).to_string()],
+        ..Default::default()
+    };
+    assert!(valid_constraints(&b));
+    let call = |args: Value| json!({"name":"add","arguments":args});
+    assert!(authorize(&b, "tools/call", &call(json!({"id":"a","title":"é"}))).is_ok());
+    for args in [
+        json!({"id":"b","title":"a"}),
+        json!({"id":"a"}),
+        json!({"id":"a","title":1}),
+        json!({"id":"a","title":"éé"}),
+        json!({"id":"a","title":"a","extra":true}),
+    ] {
+        assert!(authorize(&b, "tools/call", &call(args)).is_err());
+    }
+    b.constraints[0] = b.constraints[0].replace("title", "id");
+    assert!(!valid_constraints(&b));
 }
 
 #[test]
