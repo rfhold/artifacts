@@ -76,11 +76,11 @@ impl<'a> Appearance<'a> {
             background: settings["backgroundColor"]
                 .as_str()
                 .filter(|c| color(c))
-                .unwrap_or("#ffffff"),
+                .unwrap_or("#000000"),
             theme: settings["themeColor"]
                 .as_str()
                 .filter(|c| color(c))
-                .unwrap_or("#162235"),
+                .unwrap_or("#000000"),
             hash,
         }
     }

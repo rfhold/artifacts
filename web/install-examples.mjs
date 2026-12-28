@@ -119,10 +119,12 @@ function accessFor(slug, imports) {
 
 async function sources(root) {
   const files = []
-  for (const file of await readdir(new URL('src/', root), { recursive: true, withFileTypes: true })) {
-    if (!file.isFile()) continue
-    const path = relative(fileURLToPath(root), join(file.parentPath, file.name))
-    files.push({ path, data: await readFile(new URL(path, root)) })
+  for (const dir of ['assets/', 'src/']) {
+    for (const file of await readdir(new URL(dir, root), { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue
+      const path = relative(fileURLToPath(root), join(file.parentPath, file.name))
+      files.push({ path, data: await readFile(new URL(path, root)) })
+    }
   }
   return files
 }
@@ -272,7 +274,8 @@ for (const [slug, title, shellId, collection, fields] of examples) {
     pins[slug] = { artifactId: id, version: 1, requirements, bindings: config.stores }
   } else version.imports = slug === 'inspector' ? { feedback: pins.feedback } : pins
   version.access = accessFor(slug, version.imports)
-  if (slug === 'todo') version.pwa = { enabled: true, name: title, themeColor: '#162235', display: 'standalone' }
+  version.appearance = { icon: 'assets/icon.svg', themeColor: '#000000', backgroundColor: '#000000' }
+  if (slug === 'todo') version.pwa = { enabled: true, name: title, display: 'standalone' }
   body.versions.push(version)
   const { revision } = await storage.writeDocument({
     kind: DocumentKind.ARTIFACT, id, expectedRevision: previous?.revision, json: JSON.stringify({ ...body, originId: origin.id }),

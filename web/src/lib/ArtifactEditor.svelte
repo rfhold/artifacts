@@ -338,8 +338,8 @@
         <legend>Appearance</legend>
         <TextField name="pageTitle" label="Page title" hint="Defaults to the artifact name. The app can change it with document.title." value={version?.appearance?.pageTitle} />
         <TextField name="icon" label="Icon file" value={(version?.appearance ?? version?.pwa)?.icon} hint="Optional PNG, WebP or SVG under assets/, e.g. assets/icon.svg." />
-        <label>Theme <input type="color" name="themeColor" value={(version?.appearance ?? version?.pwa)?.themeColor ?? '#162235'} /></label>
-        <label>Background <input type="color" name="backgroundColor" value={version?.appearance?.backgroundColor ?? '#ffffff'} /></label>
+        <label>Theme <input type="color" name="themeColor" value={(version?.appearance ?? version?.pwa)?.themeColor ?? '#000000'} /></label>
+        <label>Background <input type="color" name="backgroundColor" value={version?.appearance?.backgroundColor ?? '#000000'} /></label>
       </fieldset>
       {#if shellId !== 'mcp-v1'}
       <fieldset>

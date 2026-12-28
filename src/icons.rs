@@ -43,27 +43,22 @@ pub async fn png(
 
 fn fallback(artifact: uuid::Uuid, size: u32) -> Vec<u8> {
     let seed = artifact.as_bytes();
-    let color = format!(
-        "#{:02x}{:02x}{:02x}",
-        80 + seed[13] / 2,
-        145 + seed[14] / 3,
-        128 + seed[15] / 2
-    );
+    let color = ["#b3c7e6", "#faf5eb", "#9599a2"][usize::from(seed[15] % 3)];
     let mut dots = String::new();
     for i in 0..9 {
         if artifact.as_u128() & (1 << (24 + i)) != 0 {
-            let x = 21 + 4 * (i % 3);
-            let y = 40 + 4 * (i / 3);
-            dots.push_str(&format!(r#"<circle cx="{x}" cy="{y}" r="1.35"/>"#));
+            let x = 20 + 12 * (i % 3);
+            let y = 20 + 12 * (i / 3);
+            dots.push_str(&format!(r#"<circle cx="{x}" cy="{y}" r="5"/>"#));
         }
     }
     let source = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-        <rect width="64" height="64" fill="#101827"/>
-        <path d="M32 9 53 21 32 33 11 21Z" fill="#eff7ff"/>
-        <path d="M11 24 31 36V56L11 44Z" fill="{color}"/>
-        <path d="M53 24 33 36V56L53 44Z" fill="{color}" opacity=".62"/>
-        <g transform="matrix(1 .58 0 1 -4 -15)" fill="#101827">{dots}</g>
+        <rect width="64" height="64" fill="#000"/>
+        <g fill="#34353a"><circle cx="20" cy="20" r="5"/><circle cx="32" cy="20" r="5"/><circle cx="44" cy="20" r="5"/>
+        <circle cx="20" cy="32" r="5"/><circle cx="32" cy="32" r="5"/><circle cx="44" cy="32" r="5"/>
+        <circle cx="20" cy="44" r="5"/><circle cx="32" cy="44" r="5"/><circle cx="44" cy="44" r="5"/></g>
+        <g fill="{color}">{dots}</g>
         </svg>"##
     );
     svg(source.as_bytes(), size)
