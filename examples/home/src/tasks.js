@@ -1,4 +1,4 @@
-import { read, title } from './home.js'
+import { read, title } from './smarthome.js'
 
 const root = 'smarthome://todo'
 const owner = 'home_assistant'

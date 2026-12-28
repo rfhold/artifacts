@@ -1,251 +1,182 @@
-const safety = ['door', 'garage_door', 'opening', 'window', 'lock', 'smoke', 'moisture', 'safety', 'gas']
-const environment = ['temperature', 'humidity', 'carbon_dioxide', 'pm25', 'pressure', 'aqi', 'air_quality']
-const presence = ['person', 'device_tracker', 'zone']
-export const groups = {
-  light: 'Lights', scene: 'Scenes', climate: 'Climate', fan: 'Fans', media_player: 'Media',
-  switch: 'Switches', security: 'Entries & safety', environment: 'Air & comfort',
-  motion: 'Motion', weather: 'Weather', presence: 'Occupancy',
-  button: 'Buttons', sensor: 'Sensors', other: 'More',
-}
-export const title = value => String(value ?? '').replaceAll('_', ' ').replace(/^\w/, s => s.toUpperCase())
-export const clock = value => Number.isFinite(new Date(value).getTime()) && value
-  ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Time unknown'
+import { disconnect, recall, remember, standalone } from 'shell:bridge'
+import { config } from 'shell:config'
+import { BAD, DIM, SYS, YOU, clamp, dot, dots, drag, el, esc, mark, sheet, stage } from 'shell:dots'
+import { ago, grouped, history, nameOf, read, stateText } from './smarthome.js'
+import { createStore } from './store.js'
+import { changeTask, taskList, taskLists } from './tasks.js'
+import views from './views.js'
 
-export function profile(config) {
-  const display = config.mode === 'display'
-  const resident = config.mode === 'resident'
-  return {
-    display, resident, controls: resident && config.controls === true,
-    readOnlyDomains: Array.isArray(config.readOnlyDomains) ? config.readOnlyDomains : [],
-    cameras: resident && config.cameras === true,
-    presence: resident && config.presence === true,
-    notifications: resident && config.notifications === true,
-    tasks: resident && config.tasks === true,
-    history: resident && config.history === true,
-    temperatureUnit: config.temperatureUnit,
-    roomLayout: Array.isArray(config.roomLayout) ? config.roomLayout : [],
+export function mount(root) {
+  const h = createStore(config)
+  h.more = section => everything(root, h, section)
+  const { bar } = stage(root, h, views, { recall, remember })
+  bar.action('Tasks, sensors and settings', 'M4 7h16M4 12h16M4 17h10', () => h.more())
+  h.start()
+  return () => { h.close(); root.replaceChildren() }
+}
+
+/* Tasks, messages and every device with its last day. */
+function everything(root, h, section) {
+  const { node, body, foot, closed } = sheet(root, h, section ?? 'Everything')
+  const life = new AbortController(), signal = AbortSignal.any([life.signal, h.signal])
+  closed(() => life.abort())
+  const lists = section ? null : el('<div></div>', body), notes = section ? null : el('<div></div>', body), things = el('<div></div>', body)
+  if (lists) {
+    void tasks(lists, h, signal)
+    read(h.server(), 'smarthome://notifications', signal).then(({ notifications = [] }) => {
+      if (!notifications.length) return
+      el('<h3>Messages</h3>', notes)
+      for (const m of notifications.slice(-12).reverse()) el(`<div class="note"><b>${esc(m.title ?? 'Home Assistant')}</b>${esc(m.message ?? '')} <small>${ago(Date.parse(m.observed_at))}</small></div>`, notes)
+    }).catch(() => {})
+  }
+  const shown = new Map()
+  const draw = () => {
+    if (!h.ready) return
+    for (const group of grouped(h.rows())) {
+      if (section && group.name !== section) continue
+      let ul = shown.get(group.name)
+      if (!ul) {
+        if (!section) el(`<h3>${group.name}</h3>`, things)
+        shown.set(group.name, ul = el('<ul></ul>', things))
+      }
+      for (const row of group.rows) {
+        if (!shown.has(row.entity_id)) shown.set(row.entity_id, thing(ul, h, row.entity_id, signal))
+        shown.get(row.entity_id)()
+      }
+    }
+  }
+  closed(h.on(draw))
+  draw()
+  if (!section && standalone()) el('<button>Sign out on this device</button>', foot).onclick = async () => {
+    try { await disconnect(); location.replace('/') } catch (error) { h.toast(error.message) }
+  }
+  return node
+}
+
+function thing(ul, h, id, signal) {
+  const li = el(`<li class="thing"><button aria-expanded="false"><span class="name">${esc(nameOf(h.row(id)))}</span><output></output></button></li>`, ul)
+  const [line] = li.children, out = line.lastElementChild
+  let more
+  line.onclick = () => {
+    li.classList.toggle('on', !more)
+    line.setAttribute('aria-expanded', !more)
+    if (more) { more.remove(); more = undefined; return }
+    more = el('<div class="more"><div class="keys"></div></div>', li)
+    keys(more, h, id)
+    past(more, h.row(id), h, signal)
+  }
+  return () => {
+    const row = h.row(id)
+    if (row) out.textContent = stateText(row)
+    more?.keys?.()
   }
 }
 
-function groupFor({ domain, device_class: type }) {
-  if (domain === 'lock' || domain === 'cover' || safety.includes(type)) return 'security'
-  if (presence.includes(domain)) return 'presence'
-  if (environment.includes(type)) return 'environment'
-  if (['motion', 'occupancy', 'presence'].includes(type)) return 'motion'
-  if (domain === 'binary_sensor') return 'sensor'
-  return Object.hasOwn(groups, domain) ? domain : 'other'
-}
-
-export function project(catalog, devices, options) {
-  if (!Array.isArray(catalog?.entities)) throw Error('Invalid inventory')
-  const metadata = new Map()
-  for (const group of devices?.devices ?? []) {
-    for (const item of group.entities ?? []) metadata.set(item.entity_id, group)
+const KEYS = [['play', 'Play'], ['pause', 'Pause'], ['stop', 'Stop'], ['turn_on', 'Turn on'], ['turn_off', 'Turn off']]
+function keys(more, h, id) {
+  const bar = more.firstElementChild, domain = id.split('.')[0]
+  // Lamps, locks and scenes have better controls in the views.
+  if (!['media_player', 'climate', 'switch'].includes(domain)) return
+  more.keys = () => {
+    const { state, actions = {} } = h.row(id) ?? {}
+    const want = KEYS.filter(([verb]) => `${domain}.${verb}` in actions && ({ play: state !== 'playing', pause: state === 'playing', stop: ['playing', 'paused'].includes(state), turn_on: state === 'off', turn_off: state !== 'off' })[verb])
+    if (bar.dataset.for === want.join()) return
+    bar.dataset.for = want.join()
+    bar.replaceChildren(...want.map(([verb, label]) => {
+      const b = el(`<button>${label}</button>`)
+      b.onclick = () => h.act(id, `${domain}.${verb}`)
+      return b
+    }))
   }
-  const entries = new Map()
-  for (const item of catalog.entities) {
-    const id = item?.entity_id
-    if (!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id) || typeof item.state !== 'string') continue
-    const domain = id.split('.')[0]
-    if (item.domain && item.domain !== domain) continue
-    if (domain === 'camera' && !options.cameras || presence.includes(domain) && !options.presence) continue
-    if (domain === 'todo' || !options.resident && ['automation', 'calendar', 'notify'].includes(domain)) continue
-    const group = groupFor({ ...item, domain })
-    if (options.display && !['environment', 'weather', 'light', 'climate', 'fan'].includes(group)) continue
-    const meta = metadata.get(id)
-    const name = item.friendly_name || meta?.name || title(id.split('.')[1])
-    const room = item.area?.name ?? item.area ?? meta?.area?.name ?? meta?.area
-    entries.set(id, {
-      ...item, id, domain, name, group, room: typeof room === 'string' && room ? room : 'Unassigned',
-      device: item.device_name || meta?.name, state_uri: item.state_uri === `smarthome://states/${id}` ? item.state_uri : null,
-      camera_uri: domain === 'camera' && item.camera_uri === `smarthome://cameras/${id}` ? item.camera_uri : null,
-    })
-  }
-  return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-}
-
-export function roomsOf(items, layout) {
-  const areas = new Map()
-  for (const item of items) {
-    if (!areas.has(item.room)) areas.set(item.room, { name: item.room, items: [], floor: item.floor })
-    areas.get(item.room).items.push(item)
-  }
-  const sorted = [...areas.values()].sort((a, b) => (a.floor ?? '').localeCompare(b.floor ?? '') || a.name.localeCompare(b.name))
-  return sorted.map((area, index) => {
-    const slot = layout[index] ?? {}
-    return { ...area, order: Number.isInteger(slot.order) ? slot.order : index, wide: slot.wide === true, tall: slot.tall === true }
-  }).sort((a, b) => a.order - b.order)
-}
-
-export function stateText(item) {
-  const { domain, state, unit_of_measurement: unit, device_class: type } = item
-  if (!state || state === 'unknown' || state === 'unavailable') return title(state || 'unknown')
-  if (domain === 'scene' || domain === 'button') return `Last use · ${clock(state)}`
-  if (domain === 'binary_sensor' && ['on', 'off'].includes(state)) {
-    if (['door', 'garage_door', 'opening', 'window'].includes(type)) return state === 'on' ? 'Open' : 'Closed'
-    return state === 'on' ? 'Detected' : 'Clear'
-  }
-  if (item.group === 'presence') return state === 'home' ? 'Home' : state === 'not_home' ? 'Away' : 'Unknown'
-  return `${title(state)}${unit ? ` ${unit}` : ''}`
-}
-
-export function overview(items) {
-  const by = group => items.filter(item => item.group === group)
-  const entries = by('security')
-  const light = by('light')
-  const people = by('presence').filter(item => item.domain === 'person')
-  const known = (list, positive, negative) => {
-    const count = list.filter(item => positive.includes(item.state)).length
-    const unknown = list.filter(item => ![...positive, ...negative].includes(item.state)).length
-    return list.length ? `${count}${unknown ? ` · ${unknown} unknown` : ''}` : '—'
-  }
-  return [
-    ['weather', 'Weather', by('weather')[0] && stateText(by('weather')[0])],
-    ['light', 'Lights on', known(light, ['on'], ['off'])],
-    ['security', 'Open or active', known(entries, ['open', 'on', 'unlocked'], ['closed', 'off', 'locked'])],
-    ['climate', 'Climate', by('climate').map(stateText).join(' · ')],
-    ['presence', 'At home', people.length && known(people, ['home'], ['not_home'])],
-  ].filter(([group, , value]) => value && by(group).length)
-}
-
-export async function read(server, uri, signal) {
-  const reply = await server.readResource({ uri }, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) })
-  signal.throwIfAborted()
-  const block = reply.contents?.find(block => block.uri === uri && (!block.mimeType || block.mimeType === 'application/json'))
-  if (typeof block?.text !== 'string') throw Error('Missing resource')
-  const data = JSON.parse(block.text)
-  return data.result ?? data
-}
-
-export async function catalog(server, key, signal) {
-  const base = `smarthome://${key}`
-  const items = []
-  const seen = new Set()
-  let uri = base
-  while (true) {
-    seen.add(uri)
-    const data = await read(server, uri, signal)
-    if (!Array.isArray(data[key])) throw Error('Invalid catalog')
-    items.push(...data[key])
-    const next = data.next_uri
-    const truncated = Boolean(data.truncated || data.next_cursor || next)
-    if (typeof next !== 'string' || !next.startsWith(`${base}/page/`) || !/^[\w-]+$/.test(next.slice(base.length + 6)) ||
-        seen.has(next) || seen.size >= 12) return { [key]: items, truncated }
-    uri = next
-  }
-}
-
-export function actionsOf(tools, name) {
-  const schema = tools?.find(tool => tool.name === name)?.inputSchema
-  return [...new Set([...(schema?.properties?.action?.enum ?? []),
-    ...(schema?.oneOf ?? []).map(branch => branch.properties?.action?.const)].filter(action => typeof action === 'string'))]
-}
-
-export async function discover(server, options, signal) {
-  const request = { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }
-  const [resources, tools, events, templates] = await Promise.allSettled([
-    server.listResources({}, request),
-    options.controls || options.history || options.tasks ? server.listTools({}, request) : null,
-    server.listEvents({}, request),
-    options.history ? server.listResourceTemplates({}, request) : null,
-  ])
-  signal.throwIfAborted()
-  const listed = key => resources.value?.resources?.some(item => item.uri === `smarthome://${key}`)
-  const stream = events.value?.events?.find(event => event.name === 'entity.state.changed')
-  const targets = listed('capabilities') || stream?.inputSchema?.properties?.entity_ids ||
-    stream?.inputSchema?.required?.includes('entity_ids')
-  const historyUri = templates.value?.resourceTemplates?.some(resource =>
-    resource.uriTemplate === 'smarthome://history/{entity_id}/{start}/{end}')
-  const direct = options.controls ? (tools.value?.tools ?? [])
-    .map(tool => tool.name)
-    .filter(name => /^(light|switch|scene|climate|media_player|fan)_/.test(name))
-    .map(name => name.replace(/^(media_player|[^_]+)_/, '$1.')) : []
-  const tasks = options.tasks && listed('todo')
-  return {
-    entities: !listed('capabilities') || listed('entities'),
-    devices: listed('devices') ?? true,
-    scoped: listed('capabilities'),
-    presence: options.presence && listed('presence'),
-    notifications: options.notifications && listed('notifications'),
-    tasks,
-    taskTools: tasks ? (tools.value?.tools ?? []).map(tool => tool.name)
-      .filter(name => ['todo_add_item', 'todo_complete_item'].includes(name)) : [],
-    direct,
-    actions: options.controls ? [...new Set([...direct, ...actionsOf(tools.value?.tools, 'execute')])] : [],
-    history: options.history && (historyUri ? 'resource' : actionsOf(tools.value?.tools, 'query').includes('history.get') && 'query'),
-    stream: stream && (targets ? 'targets' : !stream.inputSchema?.required?.length && 'all'),
-  }
-}
-
-export function streamRecovery(setStale) {
-  let generation = 0
-  return {
-    interrupt() { generation++; setStale(true) },
-    begin() {
-      const start = generation
-      return () => { if (generation === start) setStale(false) }
-    },
-  }
-}
-
-export function stateSubscription(items, mode) {
-  const ids = [...new Set(items.filter(item => item.group !== 'presence' &&
-    !['camera', 'todo', 'notify'].includes(item.domain)).map(item => item.id))].sort().slice(0, 256)
-  if (!mode || !ids.length) return null
-  return { name: 'entity.state.changed', arguments: mode === 'targets' ? { entity_ids: ids } : {} }
-}
-
-export async function snapshot(server, options, capabilities, signal) {
-  const [entities, devices, occupancy, inbox] = await Promise.all([
-    capabilities.entities === false ? { entities: [] } : catalog(server, 'entities', signal),
-    capabilities.devices && !capabilities.scoped ? catalog(server, 'devices', signal).catch(() => null) : null,
-    capabilities.presence ? read(server, 'smarthome://presence', signal).catch(() => null) : null,
-    capabilities.notifications ? read(server, 'smarthome://notifications', signal).catch(() => null) : null,
-  ])
-  signal.throwIfAborted()
-  for (const person of occupancy?.people ?? []) {
-    const state = person.status === 'in_zone' && person.zone_id === 'zone.home' ? 'home' :
-      person.status === 'away' ? 'not_home' : 'unknown'
-    entities.entities.push({ entity_id: person.entity_id, state, last_updated: person.last_updated })
-  }
-  return {
-    items: project(entities, devices, options), at: Date.now(), partial: entities.truncated,
-    roomsPartial: !capabilities.scoped && (!devices || devices.truncated),
-    messages: inbox?.notifications?.slice(-64).reverse(),
-    privateGap: capabilities.presence && !occupancy || capabilities.notifications && !inbox,
-  }
-}
-
-export async function camera(server, entity, signal) {
-  const uri = entity.camera_uri
-  if (!uri || uri !== `smarthome://cameras/${entity.id}` || entity.domain !== 'camera') throw Error('No camera')
-  const reply = await server.readResource({ uri }, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) })
-  signal.throwIfAborted()
-  const block = reply.contents?.find(value => value.uri === uri)
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(block?.mimeType) ||
-      typeof block.blob !== 'string' || block.blob.length > 5592408 || !/^[A-Za-z0-9+/]+={0,2}$/.test(block.blob)) {
-    throw Error('Invalid snapshot')
-  }
-  return `data:${block.mimeType};base64,${block.blob}`
-}
-
-export async function history(server, items, hours, signal, mode = 'query') {
-  const end = Date.now()
-  const limit = mode === 'resource' ? 1 : 10
-  const input = {
-    entity_ids: items.slice(0, limit).map(item => item.id),
-    start: new Date(end - hours * 3600000).toISOString(), end: new Date(end).toISOString(),
-  }
-  const result = mode === 'resource'
-    ? { structuredContent: await read(server, `smarthome://history/${input.entity_ids[0]}/${encodeURIComponent(input.start)}/${encodeURIComponent(input.end)}`, signal) }
-    : await server.callTool({ name: 'query', arguments: { action: 'history.get', input } },
-      { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) })
-  signal.throwIfAborted()
-  const data = result.structuredContent
-  if (result.isError || !Array.isArray(data?.history)) throw Error('History unavailable')
-  const points = data.history.flatMap(entry => {
-    if (!input.entity_ids.includes(entry.entity_id)) return []
-    return entry.states.map(point => ({ id: entry.entity_id, state: point.state, at: point.last_changed }))
+  more.keys()
+  if (!h.row(id).actions?.['media_player.volume_set']) return
+  const track = el(`<div class="loud" role="slider" tabindex="0" aria-label="${esc(nameOf(h.row(id)))} volume" aria-valuemin="0" aria-valuemax="100"></div>`, more)
+  let held, from
+  const now = () => held ?? h.row(id)?.values?.volume_level ?? 0
+  const save = v => { h.act(id, 'media_player.volume_set', { volume_level: Math.round(v * 100) / 100 }) }
+  const show = () => track.setAttribute('aria-valuenow', Math.round(now() * 100))
+  dots(track, (g, w, H) => {
+    const n = Math.floor(w / 6)
+    for (let c = 0; c < n; c++) for (let r = 0; r < 3; r++) { const on = c / n < now(); dot(g, c * 6 + 3, H / 2 + (r - 1) * 6, on ? 2.1 : 1, on ? held === undefined ? SYS : YOU : DIM, on ? 1 : .45) }
   })
-  return { points, partial: Boolean(data.truncated || data.gaps?.length || items.length > limit) }
+  drag(track, {
+    start: i => { if (Math.abs(i.dy) > Math.abs(i.dx)) return false; from = now(); held = from },
+    move: i => { held = clamp(from + i.dx / track.clientWidth); show() },
+    end: (_, cancelled) => { if (!cancelled) save(held); setTimeout(() => { held = undefined }, 3000) },
+    tap: i => { const b = track.getBoundingClientRect(); save(clamp((i.x - b.left) / b.width)) },
+  })
+  track.onkeydown = e => { const d = { ArrowRight: .05, ArrowLeft: -.05 }[e.key]; if (d) save(clamp(now() + d)) }
+  show()
+}
+
+/* The last day in dots: a line for numbers, a band for states. */
+async function past(more, row, h, signal) {
+  if (row.history === false) return
+  const note = el('<p role="status"><span>Reading the last day</span></p>', more)
+  let data
+  try { data = await history(h.server(), row.entity_id, 24, signal) }
+  catch { if (!signal.aborted) note.firstElementChild.textContent = 'No history for this one'; return }
+  const { points, start, end } = data
+  if (!points.length) return void (note.firstElementChild.textContent = 'No changes in the last day')
+  const values = points.map(p => p.state?.trim() ? +p.state : NaN), known = values.filter(Number.isFinite)
+  const numeric = known.length > 0, low = Math.min(...known), high = Math.max(...known)
+  const canvas = dots(more, (g, w, H) => {
+    const cols = Math.floor(w / 6), rows = Math.floor(H / 6)
+    let k = -1
+    for (let c = 0; c < cols; c++) {
+      const at = start + (c + 1) / cols * (end - start)
+      let hot = false
+      while (k + 1 < points.length && points[k + 1].at <= at) { k++; hot ||= lively(points[k].state) }
+      if (k < 0) { dot(g, c * 6 + 3, H - 3, 1, DIM, .3); continue }
+      const bad = ['unavailable', 'unknown'].includes(points[k].state), top = numeric && Number.isFinite(values[k]) ? Math.round((high > low ? (values[k] - low) / (high - low) : .5) * (rows - 1)) : -1
+      for (let r = 0; r < rows; r++) {
+        const y = H - r * 6 - 3
+        if (numeric) dot(g, c * 6 + 3, y, r === top ? 2.5 : r < top ? 1.6 : 1, r === top ? YOU : r < top ? SYS : DIM, r === top ? 1 : r < top ? .5 : .3)
+        else if (r < 5) { const on = hot || lively(points[k].state); dot(g, c * 6 + 3, y - 12, bad ? 1.4 : on ? 2.4 : 1, bad ? BAD : on ? YOU : DIM, on || bad ? 1 : .4) }
+      }
+    }
+  })
+  note.before(canvas)
+  const changes = Math.max(0, points.length - 1)
+  note.innerHTML = `<span>24 hours ago</span><span>${numeric ? high > low ? `${esc(stateText(row, String(low)))} to ${esc(stateText(row, String(high)))}` : 'Steady' : `${changes} ${changes === 1 ? 'change' : 'changes'}`}</span><span>Now</span>`
+}
+const lively = state => !['off', 'closed', 'locked', 'idle', 'standby', 'unavailable', 'unknown', 'not_home', undefined].includes(state)
+
+/* Home Assistant's own task lists. */
+async function tasks(parent, h, signal) {
+  const server = h.server()
+  let lists
+  try { lists = await taskLists(server, signal) } catch { return }
+  for (const target of lists.filter(list => list.available)) {
+    const box = el('<section></section>', parent)
+    let busy = false
+    const change = async (list, what) => {
+      if (busy) return
+      busy = true
+      const { status, list: next } = await changeTask(server, list, ['todo_add_item', 'todo_complete_item'], what, signal, () => {})
+      busy = false
+      if (signal.aborted) return
+      if (!['observed', 'pending'].includes(status)) h.toast(status === 'changed' ? 'The list changed. Try again.' : 'That may not have saved')
+      if (next) draw(next)
+    }
+    const draw = list => {
+      const open = list.items.filter(item => item.status === 'needs_action')
+      box.innerHTML = `<h3>${esc(target.name)}</h3>`
+      const ul = el('<ul></ul>', box)
+      for (const item of open) {
+        const li = el(`<li>${mark(esc(item.summary))}<span class="name">${esc(item.summary)}</span></li>`, ul)
+        li.firstElementChild.disabled = !list.canComplete
+        li.firstElementChild.onclick = () => { li.style.opacity = .4; void change(list, { uid: item.uid }) }
+      }
+      if (!open.length) el('<li class="none">Nothing to do</li>', ul)
+      if (!list.canAdd) return
+      const form = el(`<form class="add"><input aria-label="Add to ${esc(target.name)}" placeholder="Add to ${esc(target.name)}" maxlength="250" enterkeyhint="done"></form>`, box), input = form.firstElementChild
+      form.onsubmit = e => {
+        e.preventDefault()
+        const summary = input.value.trim()
+        if (summary) void change(list, { summary })
+      }
+    }
+    try { draw(await taskList(server, target, signal)) } catch { box.remove() }
+  }
 }

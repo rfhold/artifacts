@@ -168,7 +168,7 @@ function viewBar(parent, views, pick) {
     return b
   })
   addEventListener('keydown', e => {
-    if (!e.target.closest?.('input,textarea') && !e.metaKey && !e.ctrlKey && !e.altKey && views[e.key - 1]) pick(e.key - 1)
+    if (!e.target.closest?.('input,textarea,.sheet') && !e.metaKey && !e.ctrlKey && !e.altKey && views[e.key - 1]) pick(e.key - 1)
   })
   return {
     node: bar,
@@ -180,6 +180,52 @@ function viewBar(parent, views, pick) {
       return b
     },
   }
+}
+
+/* Runs one view at a time over a store with on(listener), and opens the one this browser used last. */
+function stage(root, store, views, { recall, remember }) {
+  let app, current, off = []
+  const bar = viewBar(root, views, i => { remember('view', views[i].name); show(i) })
+  store.status = bar.status
+  function show(i) {
+    current = i
+    app?.remove()
+    off.forEach(f => f())
+    off = []
+    app = el('<div class="app" data-feedback-private=""></div>', root)
+    store.toast = toaster(app)
+    // A view listens only while it is on screen.
+    views[i].run(app, Object.create(store, { on: { value: f => off.push(store.on(f)) }, toast: { get: () => store.toast } }))
+    bar.select(i)
+  }
+  // Storage can be slow or blocked, so do not wait long for it.
+  Promise.race([recall('view'), new Promise(done => setTimeout(done, 800))]).catch(() => {}).then(name => {
+    if (current === undefined) show(Math.max(0, views.findIndex(v => v.name === name)))
+  })
+  return { bar, redraw: () => { if (current !== undefined) show(current) } }
+}
+
+/* A panel over the whole app. Escape or Close removes it and runs the closed callbacks. */
+function sheet(root, store, title) {
+  const node = el(`<section class="sheet" role="dialog" aria-label="${esc(title)}"><header><h2>${esc(title)}</h2><button aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M5 19L19 5"/></svg></button></header><div class="sheet-body" data-feedback-private=""></div><footer></footer></section>`, root)
+  const [head, body, foot] = node.children
+  const before = store.toast, back = document.activeElement, closed = []
+  const close = () => {
+    removeEventListener('keydown', key, true)
+    store.toast = before
+    node.remove()
+    closed.forEach(f => f())
+    back?.focus?.()
+  }
+  const key = e => {
+    if (e.key === 'Escape') close()
+    else if (!node.contains(e.target)) e.stopPropagation()
+  }
+  addEventListener('keydown', key, true)
+  head.lastElementChild.onclick = close
+  head.lastElementChild.focus()
+  store.toast = toaster(node)
+  return { node, body, foot, close, closed: f => closed.push(f) }
 }
 
 /* One pointer gesture: start, move and end with the distance so far. */
@@ -216,5 +262,5 @@ const every = (node, f) => { const t = setInterval(() => node.isConnected ? f() 
 
 export {
   YOU, SYS, BAD, DIM, calm, clamp, ease, el, esc, dots, dot, digits, digitsWidth, level, dissolve, keyed,
-  mark, grip, toaster, viewBar, drag, every,
+  mark, grip, toaster, viewBar, stage, sheet, drag, every,
 }

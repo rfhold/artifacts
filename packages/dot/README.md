@@ -98,6 +98,8 @@ The last unsubscribe aborts all reads and streams and clears the snapshot.
   - `keyed(parent, make, update)` keeps rows and glides them into place. `dissolve(app, element)` turns words into dots.
   - `drag(element, {start?, move?, end?, tap?, slop?})` tells taps from slides. Return `false` from `start` to let the page scroll.
   - `viewBar(parent, views, pick)` switches between views. `toaster(app)` returns `(message, undo?) => void`.
+  - `stage(root, store, views, { recall, remember })` shows one `{name, icon, run(app, store)}` view at a time and reopens the last one.
+    The store needs `on(listener)`; it receives `status` and `toast`. `sheet(root, store, title)` opens a full page over the views, with `body`, `foot`, `close()` and `closed(listener)`.
 - `shell:feedback`: `toast(root, message, undo?)` returns a dismiss function. `await confirm(root, message, acceptLabel?, signal?)` resolves to a boolean.
   `progress(root, label)` returns `update(fraction?)` and `dispose()`. Place the root inside the theme.
 - `shell:spatial`: `floorPlan(regions, selectId)` returns `{svg, list}`. Append both for equivalent access.

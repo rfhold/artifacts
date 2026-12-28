@@ -62,7 +62,7 @@ test('manifest declares accessible tools, resource handlers, prompt and skill re
   const path = new URL(`../${manifest.skills[0].path}`, import.meta.url)
   const skill = await readFile(path, 'utf8')
   assert.ok(skill.includes('](references/reminders.md)'))
-  assert.match(await readFile(new URL('references/reminders.md', path), 'utf8'), /Next occurrence/)
+  assert.match(await readFile(new URL('references/reminders.md', path), 'utf8'), /new occurrence of a finished task/)
 })
 
 test('create retries return the committed task and preserve later edits', async () => {

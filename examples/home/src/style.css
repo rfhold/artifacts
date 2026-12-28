@@ -1,0 +1,101 @@
+/* Shared */
+.app .plain { flex: none }
+.app h1 { font: 30px/1.2 DotDisplay; color: var(--you); overflow-wrap: anywhere }
+.app > .toast { bottom: 16px }
+.top { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 20px 20px 12px }
+.top-clock { width: 162px; height: 42px; flex: none }
+.top p { text-align: right; font-size: 13px; line-height: 1.45; color: var(--sys) }
+.low { flex: none; display: grid; gap: 8px; padding: 10px 14px 0 }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+.pair:empty { display: none }
+.heat { padding: 9px 14px 4px; border-radius: 14px; background: var(--plate); border: 1px solid var(--line); cursor: ew-resize; touch-action: pan-y; min-width: 0 }
+.heat p { display: flex; justify-content: space-between; font-size: 13px; white-space: nowrap }
+.heat b { font-weight: 500; color: var(--ink) }
+.heat output { color: var(--you) }
+.heat canvas { width: 100%; height: 42px }
+.lock { position: relative; overflow: hidden; height: 46px; padding: 0 14px; border-radius: 14px; background: var(--plate); border: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: 13px; touch-action: manipulation; white-space: nowrap }
+.lock canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+.lock > :not(canvas) { position: relative }
+.lock.busy > :not(canvas) { opacity: 0 }
+.lock span { color: var(--ink) }
+.lock output { color: var(--sys) }
+.lock.open { background: var(--you) }
+.lock.open > :not(canvas) { color: #000 }
+.scenes { flex: none; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 10px 14px calc(14px + env(safe-area-inset-bottom)) }
+.scenes button { flex: none; width: 100px; padding: 8px 4px 6px; border-radius: 14px; background: var(--plate); border: 1px solid var(--line); font-size: 12px; color: var(--text) }
+.scenes canvas { width: 100%; height: 26px; margin-bottom: 4px }
+.scenes [aria-pressed=true] { border-color: var(--you); color: var(--you) }
+
+/* House */
+.house { position: relative; flex: 1; min-height: 0; margin: 0 14px; display: grid; gap: 1px; grid-template: 80px 1.1fr 1.15fr 1fr / repeat(24, 1fr) }
+.sky { position: absolute; inset: 0; width: 100%; height: 100% }
+.room { position: relative; background: #000; outline: 1px solid #ffffff38; padding: 5px 9px 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; cursor: pointer; touch-action: pan-y }
+.room p { flex: none; display: flex; justify-content: space-between; font-size: 12px; line-height: 20px; white-space: nowrap; color: var(--muted) }
+.room output { color: var(--muted) }
+.room.lit span { color: var(--ink) } .room.lit output { color: var(--sys) }
+.room.hot { outline-color: var(--you); z-index: 1 } .room.hot output { color: var(--you) }
+.room canvas { flex: 1; min-height: 0; width: 100% }
+.r-bed { grid-area: 2 / 1 / 3 / 13 } .r-office { grid-area: 2 / 13 / 3 / 25 }
+.r-living { grid-area: 3 / 1 / 4 / 15 } .r-kitchen { grid-area: 3 / 15 / 4 / 25 }
+.r-garage { grid-area: 4 / 1 / 5 / 10 } .r-lab { grid-area: 4 / 10 / 5 / 18 } .r-yard { grid-area: 4 / 18 / 5 / 25 }
+@container (min-width: 760px) {
+  .top { padding: 28px 40px 16px }
+  .house { margin: 0 40px; grid-template: 1fr 1.7fr 1.7fr / repeat(24, 1fr) }
+  .room { padding: 8px 14px 0 } .room p { font-size: 14px }
+  .r-bed { grid-area: 2 / 6 / 3 / 13 } .r-office { grid-area: 2 / 13 / 3 / 21 }
+  .r-garage { grid-area: 3 / 1 / 4 / 6 } .r-lab { grid-area: 3 / 6 / 4 / 10 } .r-living { grid-area: 3 / 10 / 4 / 17 } .r-kitchen { grid-area: 3 / 17 / 4 / 21 } .r-yard { grid-area: 3 / 21 / 4 / 25 }
+  .low { grid-template-columns: 3fr 2fr; padding: 16px 40px 0 } .low .lock { height: 100% }
+  .scenes { padding: 12px 40px 24px } .scenes button { flex: 1 0 100px }
+}
+
+/* Pads */
+.hp-top { flex: none; display: flex; justify-content: space-between; align-items: center; padding: 18px 18px 10px; min-height: 72px }
+.hp-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: minmax(0, 1fr); gap: 8px; padding: 0 14px }
+.hp-grid:not([data-room=""]) { grid-template-columns: 1fr }
+.hp { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-radius: 18px; background: var(--plate); border: 1px solid var(--line); cursor: pointer; touch-action: pan-y; transition: transform .12s, border-color .2s }
+.hp:active { transform: scale(.97) }
+.hp-face { flex: 1; min-height: 0; margin: 8px 8px 0; border-radius: 11px; overflow: hidden }
+.hp canvas { width: 100%; height: 100% }
+.hp p { flex: none; padding: 5px 10px 8px; font-size: 13px; line-height: 1.35 }
+.hp span { display: block; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hp output { color: var(--sys); white-space: nowrap }
+.hp.lit { border-color: #ffffff5c }
+@container (min-width: 760px) { .hp-grid { grid-template-columns: repeat(6, 1fr); gap: 14px; padding: 0 40px } .hp-grid:not([data-room=""]) { grid-template-columns: repeat(3, 1fr) } .hp-top { padding: 28px 40px 16px } .hp p { padding: 8px 14px 12px; font-size: 15px } }
+
+/* Mixer */
+.mx-top { position: relative; flex: none; display: flex; padding: 18px 18px 14px; height: 92px }
+.mx-top div { width: 72% } .mx-top h1 { font-size: 20px; white-space: nowrap } .mx-top p { font-size: 13px; color: var(--muted) }
+.mx-top canvas { flex: 1; min-width: 0; height: 52px }
+.mx-desk { position: relative; flex: 1; min-height: 0; margin: 0 14px; touch-action: none; cursor: crosshair }
+.mx-desk canvas { width: 100%; height: 100% }
+.mx-desk i { position: absolute; top: 0; bottom: 0; pointer-events: none; border-radius: 6px }
+.mx-names { position: relative; flex: none; height: 44px; margin: 0 14px }
+.mx-names button { position: absolute; top: 6px; height: 36px; font-size: 12px; color: var(--muted); border-top: 2px solid var(--hair); white-space: nowrap }
+.mx-names [aria-pressed=true] { color: var(--ink); border-color: var(--you) }
+.mx-names ~ .scenes { padding-bottom: 0 } .mx-names ~ .low { padding-bottom: 14px }
+@container (min-width: 760px) { .mx-desk, .mx-names { margin: 0 40px } .mx-names button { font-size: 14px } .mx-top { padding: 28px 40px 18px; height: 116px } .mx-top h1 { font-size: 34px } .mx-names ~ .low { padding-bottom: 24px } }
+
+/* Everything */
+.sheet-body h3 { margin: 20px 12px 4px; font: 500 13px/1.6 DotSans; color: var(--muted) }
+.sheet-body h3:first-child { margin-top: 4px }
+.sheet-body ul { margin-bottom: 8px }
+.sheet .thing { display: block; min-height: 0; border-radius: 12px }
+.thing > button { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 48px; padding: 0 12px; text-align: left; border-radius: 12px }
+.thing > button:hover { background: var(--panel) }
+.thing output { color: var(--sys); text-align: right }
+.thing.on { background: var(--panel) }
+.thing.on .name { color: var(--ink) }
+.more { padding: 0 12px 14px }
+.more canvas { display: block; width: 100%; height: 66px }
+.more p { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted) }
+.more .loud { height: 44px; cursor: ew-resize; touch-action: pan-y }
+.more .loud canvas { height: 44px }
+.keys { display: flex; gap: 8px; padding: 4px 0 12px }
+.keys:empty { display: none }
+.keys button { height: 40px; padding: 0 16px; border-radius: 10px; background: var(--plate); border: 1px solid var(--line); color: var(--ink) }
+.note { padding: 8px 12px }
+.note b { display: block; font-weight: 500; color: var(--ink) }
+.add { display: flex; margin: 0 12px 28px }
+.add input { flex: 1; min-width: 0; height: 48px; padding: 0 16px; font-size: 16px; color: var(--ink); border-radius: 12px; background: var(--plate); border: 1px solid var(--line); outline: 0 }
+.add input:focus { border-color: var(--you) }
+.add input::placeholder { color: var(--muted); opacity: 1 }
