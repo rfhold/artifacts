@@ -60,8 +60,8 @@ COPY shells shells
 COPY builder builder
 COPY runtime runtime
 COPY src src
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/app/target \
+RUN --mount=type=cache,id=artifacts-server-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=artifacts-server-target,target=/app/target,sharing=locked \
     cargo build --locked && cp target/debug/artifacts /artifacts
 
 FROM rust:1.98-trixie AS javascript
@@ -69,8 +69,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends clang llvm \
     && rustup target add wasm32-unknown-unknown
 WORKDIR /worker
 COPY runtime/ .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/worker/target \
+RUN --mount=type=cache,id=artifacts-js-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=artifacts-js-target,target=/worker/target,sharing=locked \
     cargo build --locked --release -j2 && cp target/release/artifacts-runtime /artifacts-runtime
 
 FROM node AS builder
