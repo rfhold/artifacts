@@ -93,6 +93,11 @@ The last unsubscribe aborts all reads and streams and clears the snapshot.
   `directionalFocus(root, 'ArrowDown')` selects a visible target in that direction.
 - `shell:motion`: `reducedMotion()`, `progress(value, start, end)`, `transition(element, frames, durationMs?)` and `spring(from, to, update, speed?)`.
   Cancel a transition with `.cancel()`. Call the function that `spring` returns to stop it.
+- `shell:dots`: the canvas dot engine behind full-screen apps such as Todo, Home and Cluster, in plain DOM for both UI shells. Give the root element the class `dots`.
+  - `dots(parent, draw)` adds a canvas and calls `draw(g, width, height, now)` on each visible frame. Draw with `dot`, `digits` and `level`.
+  - `keyed(parent, make, update)` keeps rows and glides them into place. `dissolve(app, element)` turns words into dots.
+  - `drag(element, {start?, move?, end?, tap?, slop?})` tells taps from slides. Return `false` from `start` to let the page scroll.
+  - `viewBar(parent, views, pick)` switches between views. `toaster(app)` returns `(message, undo?) => void`.
 - `shell:feedback`: `toast(root, message, undo?)` returns a dismiss function. `await confirm(root, message, acceptLabel?, signal?)` resolves to a boolean.
   `progress(root, label)` returns `update(fraction?)` and `dispose()`. Place the root inside the theme.
 - `shell:spatial`: `floorPlan(regions, selectId)` returns `{svg, list}`. Append both for equivalent access.

@@ -44,7 +44,9 @@ const { current, total } = await viewer.search('shelf', 1)
 
 Pages start at 1. Use `setZoom(1)` to fit the width. Search again with direction `1` or `-1` to move between matches. Call `viewer.dispose()` on teardown. Keep the viewer mounted while the document URI stays the same so background checks preserve selection and zoom.
 
-Import `savePdf` from `shell:bridge`. In the Save button handler, call `await savePdf(bytes, 'instructions')` with already loaded PDF bytes. The host asks the visitor before downloading `instructions.pdf`. Use a lowercase filename stem with letters, digits and hyphens. The result indicates whether the visitor accepted the prompt.
+Import `savePdf` from `shell:bridge`. In the Save button handler, call `await savePdf(bytes, 'instructions')` with already loaded PDF bytes. The host downloads `instructions.pdf`. Use a lowercase filename stem with letters, digits and hyphens.
+
+Artifacts have no storage of their own. For a small preference such as the last view, call `remember('view', name)` and `await recall('view')` from `shell:bridge`. The host keeps up to 32 short strings per app in this browser.
 
 ## Configure the root and its imports
 
@@ -202,7 +204,7 @@ Disable the button until the request settles. Reflect success only after the sub
 
 ## Build a live interface
 
-Import `shell:dot` and put `data-dot` on the themed container. Both UI shells offer `shell:controls`, `shell:charts` and `shell:live`. Keep unavailable values distinct from zero. Disable controls while data is stale. After a timeout, read the target again before offering another action.
+For an app that fills the screen, prefer `shell:dots`; see `packages/dot/README.md`. For ordinary panels, import `shell:dot` and put `data-dot` on the themed container. Both UI shells offer `shell:controls`, `shell:charts` and `shell:live`. Keep unavailable values distinct from zero. Disable controls while data is stale. After a timeout, read the target again before offering another action.
 
 ## Schedule a reminder
 

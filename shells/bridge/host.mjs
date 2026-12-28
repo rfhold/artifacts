@@ -65,6 +65,16 @@ async function subscribe(rule) {
   await request('subscribe', rule)
 }
 
+function memory(change) {
+  let saved = {}
+  try { saved = JSON.parse(localStorage.getItem('artifact.memory')) ?? {} } catch { /* Start again. */ }
+  if (!change) return saved
+  const { key, value } = change
+  if (typeof key !== 'string' || typeof value !== 'string' || key.length > 64 || value.length > 2048) return
+  const next = { ...saved, [key]: value }
+  if (Object.keys(next).length <= 32) localStorage.setItem('artifact.memory', JSON.stringify(next))
+}
+
 function watchUpdates() {
   const toast = document.querySelector('#update')
   let checking = false
@@ -182,6 +192,8 @@ try {
         window.removeEventListener('hashchange', sync)
         window.removeEventListener('beforeunload', beforeUnload)
         port1.close()
+      } else if (data.type === 'memory.set') {
+        try { memory(data) } catch { /* Storage can be blocked. */ }
       } else if (data.type === 'navigation.dirty') {
         dirty = data.dirty === true
       } else if (data.type === 'navigation.sync') {
@@ -196,7 +208,7 @@ try {
         } catch { sync() }
       } else void handle(port1, data)
     }
-    frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers(), savePdf: true }, '*', [port2])
+    frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers(), savePdf: true, memory: memory() }, '*', [port2])
   })
   frame.src = url
   watchUpdates()

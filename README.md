@@ -652,7 +652,8 @@ and tool calls, and cancels pending requests on close. Tool failures can return
    To upgrade the original unmodified v1 example, run `pnpm --dir web examples --upgrade-todo`.
 2. Open `http://example-todo.localhost:8081/`. Install it using the browser's
    install command. On iOS/iPadOS 16.4+, add it to the Home Screen first.
-3. Select **Notify me about new tasks** and grant notification permission.
+3. Open **Done tasks and settings**, turn on **Tell me about new tasks** and
+   grant notification permission.
    Close the app and create a task from another launch or the store editor.
    The notification links to the new task. Turn the preference off in Todo,
    disconnect that device, or reset browser sessions in artifact settings.
@@ -732,7 +733,7 @@ async function enable() {
   await notifications.subscribe({
     id: 'new-todos', server: 'artifacts', event,
     notification: {
-      title: 'New todo', body: '{{after.title}}',
+      title: 'New task', body: '{{after.title}}',
       url: '/todos/{{recordId}}', tag: 'todo-{{recordId}}',
     },
   })

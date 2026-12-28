@@ -1,0 +1,34 @@
+/* Everything here is scoped to .dots, the root an app gives to shell:dots. */
+.dots { --you: #faf5eb; --sys: #b3c7e6; --bad: #ff7a69; --ink: #f1f3f7; --text: #c4c7cd; --muted: #9599a2; --panel: #09090b; --plate: #111114; --hover: #17181b; --hair: #1c1d20; --line: #ffffff21;
+  color-scheme: dark; position: fixed; inset: 0; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); background: #000; color: var(--text); font: 15px/1.5 DotSans, system-ui, sans-serif }
+.dots, .dots * { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
+.dots [hidden] { display: none !important }
+.dots :where(p, h1, h2, ul) { margin: 0; padding: 0; list-style: none }
+.dots :where(button, input) { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0 }
+.dots :where(button) { cursor: pointer }
+:where(.dots) :focus-visible { outline: 2px solid var(--you); outline-offset: 2px }
+.viewbar { flex: none; display: flex; align-items: center; height: 52px; padding: 4px 10px 0 }
+.viewbar div { display: flex }
+.viewbar p { flex: 1; min-width: 0; padding: 0 10px; text-align: right; font-size: 13px; color: var(--sys); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.viewbar button { position: relative; width: 44px; height: 44px; display: grid; place-items: center }
+.viewbar svg { width: 24px; height: 24px; display: block; opacity: .42; filter: grayscale(1); transition: opacity .15s }
+.viewbar .stroke { width: 22px; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .7 }
+.viewbar button:hover svg, .viewbar [aria-pressed=true] svg { opacity: 1; filter: none }
+.viewbar [aria-pressed=true]::after { content: ""; position: absolute; bottom: 0; width: 5px; height: 5px; border-radius: 50%; background: var(--you) }
+
+.app { position: relative; flex: 1; min-height: 0; background: #000; color: var(--text); display: flex; flex-direction: column; overflow: hidden; container-type: size; outline: none; user-select: none; -webkit-user-select: none }
+.app canvas { display: block }
+.fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5 }
+.name { color: var(--ink); font-weight: 500 }
+.mark { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 50% }
+.mark svg { width: 28px; fill: var(--muted); transition: fill .15s }
+.mark .core { transform: scale(0); transform-origin: 14px 14px; transition: transform .18s }
+.mark:hover svg { fill: var(--you) }
+.mark:active .core, .mark:hover .core { transform: scale(1) }
+.grip { width: 10px; fill: var(--muted); flex: none }
+.plain { color: var(--muted); height: 44px; font-size: 14px }
+.plain:hover { color: var(--ink) }
+.toast { position: absolute; z-index: 6; left: 50%; bottom: 92px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 0 6px 0 18px; height: 48px; white-space: nowrap; border-radius: 14px; background: var(--hover); border: 1px solid var(--line); color: var(--ink); animation: rise .2s }
+.toast button { height: 44px; padding: 0 12px; color: var(--you); font-weight: 500 }
+.going .name { visibility: hidden }
+@keyframes rise { from { opacity: 0; transform: translate(-50%, 10px) } }

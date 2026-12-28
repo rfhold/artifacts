@@ -8,6 +8,7 @@ import manifest from '../artifact.json' with { type: 'json' }
 import create from '../server/create.js'
 import complete from '../server/complete.js'
 import list from '../server/list.js'
+import remove from '../server/delete.js'
 import update from '../server/update.js'
 
 const storeId = manifest.stores.tasks.id
@@ -29,11 +30,14 @@ async function compile(t) {
 }
 
 function host() {
+  window.sent = []
   window.addEventListener('message', event => {
     if (event.data.type !== 'bridge.ready') return
     const { port1, port2 } = new MessageChannel()
-    event.source.postMessage({ type: 'bridge.initialize', servers: ['todo', 'artifacts'] }, '*', [port2])
+    const memory = JSON.parse(sessionStorage.memory ?? '{}')
+    event.source.postMessage({ type: 'bridge.initialize', servers: ['todo', 'artifacts'], memory }, '*', [port2])
     port1.onmessage = async ({ data }) => {
+      if (data.type === 'memory.set') sessionStorage.memory = JSON.stringify({ ...memory, [data.key]: data.value })
       if (!['device', 'request'].includes(data.type)) return
       const { id } = data
       try {
@@ -51,15 +55,15 @@ function host() {
   })
 }
 
-// Set PLAYWRIGHT_CORE to the playwright-core entry point with Chromium installed.
-test('paired Todo uses the bridge for task changes, reminder previews and independent timers', {
+// Set PLAYWRIGHT_CORE to the playwright-core entry point with Chromium installed, and SHOTS to keep screenshots.
+test('every view works on live tasks and reminders without confirmations', {
   skip: !process.env.PLAYWRIGHT_CORE,
 }, async t => {
   const { chromium } = await import(process.env.PLAYWRIGHT_CORE)
   const dist = await compile(t)
-  const browser = await chromium.launch()
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   t.after(() => browser.close())
-  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
   page.setDefaultTimeout(5000)
   const errors = []
   page.on('pageerror', err => errors.push(err.message))
@@ -75,127 +79,151 @@ test('paired Todo uses the bridge for task changes, reminder previews and indepe
       <iframe style="position:fixed;inset:0;width:100%;height:100%;border:0" sandbox="allow-scripts allow-forms" src="/todos/legacy"></iframe>` : html
     return route.fulfill({ body, contentType: 'text/html', headers })
   })
-  const rows = new Map()
-  const reminders = new Map()
-  let revision = 0
-  let denied = false
+  const rows = new Map(), reminders = new Map()
+  let revision = 0, broken = false
   const put = ({ id, fields }) => {
     const row = { id, fields, revision: String(++revision) }
     rows.set(id, row)
     return row
   }
-  put({ id: 'legacy', fields: { completed: false, title: 'Legacy task' } })
+  const seed = (id, title) => put({ id, fields: { title, completed: false } })
+  seed('call', 'Call the vet')
+  seed('legacy', 'Water the plants')
+  seed('milk', 'Buy milk')
   const ctx = {
     store: () => ({
-      get: id => rows.get(id), create: put, update: put,
+      get: id => rows.get(id), create: put, update: put, delete: ({ id }) => rows.delete(id),
       find: () => ({ records: [...rows.values()], nextCursor: '' }),
     }),
-    events: { emit() {} },
+    events: { emit(_, { taskId }) {
+      for (const r of reminders.values()) if (r.definition.task.id === taskId) Object.assign(r, { status: 'finished', nextAt: null, revision: r.revision + 1 })
+    } },
   }
-  await page.exposeFunction('request', data => {
+  await page.exposeFunction('request', async data => {
     if (data.method === 'subscriptions/listen') {
-      assert.equal(data.alias, 'artifacts')
-      assert.deepEqual(JSON.parse(data.paramsJson).notifications.resourceSubscriptions,
-        [`artifacts://stores/${storeId}/collections/todos`])
+      assert.deepEqual(JSON.parse(data.paramsJson).notifications.resourceSubscriptions, [`artifacts://stores/${storeId}/collections/todos`])
       return true
     }
     if (data.method === 'tools/call') {
-      assert.equal(data.alias, 'todo')
-      if (denied) throw Error('Access revoked')
       const { name, arguments: input } = JSON.parse(data.paramsJson)
-      return ({ create_task: create, complete_task: complete, update_task: update, list_tasks: list })[name](ctx, input)
-        .then(structuredContent => ({ structuredContent }))
+      if (broken && name !== 'list_tasks') throw Error('Access revoked')
+      const structuredContent = await ({ create_task: create, complete_task: complete, delete_task: remove, update_task: update, list_tasks: list })[name](ctx, input)
+      return { structuredContent }
     }
-    if (data.method === 'listSubscriptions') return [{ id: 'new-todos', notification: { body: '{{after.title}}' } }]
-    if (data.method === 'requestPermission') return 'denied'
+    if (data.method === 'listSubscriptions') return []
+    if (data.method === 'requestPermission' || data.method === 'permission') return 'granted'
+    if (data.method === 'subscribe') return {}
     assert.equal(data.method, 'intent')
-    const [{ op, definition, id: key, revision, after }] = data.args
+    const [{ op, definition, id = definition?.id, revision }] = data.args
     if (op === 'list') return [...reminders.values()]
-    if (op === 'preview') return { occurrences: [definition.trigger.at] }
-    if (op === 'history') return [{ scheduledAt: Date.now(), outcome: 'fired', receipts: [{ status: 'accepted' }] }]
-    if (['snooze', 'pause', 'resume', 'cancel'].includes(op)) {
-      const item = reminders.get(key)
-      assert.equal(item.revision, revision)
-      item.revision++
-      item.status = op === 'pause' ? 'paused' : op === 'cancel' ? 'cancelled' : 'active'
-      if (op === 'snooze') {
-        item.nextAt = Date.now() + parseInt(after) * (after.endsWith('m') ? 60_000 : 1000)
-      }
-      return item
-    }
-    assert.equal(op, 'create')
-    const { id, trigger } = definition
-    const row = { id, definition, revision: 1, status: 'active', nextAt: trigger.at || Date.now() + parseInt(trigger.after) * 1000 }
+    const prior = reminders.get(id)
+    if (op === 'create' ? prior : prior?.revision !== revision) throw Error('Reminder changed')
+    assert.ok(['create', 'update', 'cancel'].includes(op), op)
+    const row = op === 'cancel' ? { ...prior, status: 'cancelled', nextAt: null } : { id, definition, status: 'active', nextAt: definition.trigger.at ?? Date.now() + 60_000 }
+    row.revision = (prior?.revision ?? 0) + 1
     reminders.set(id, row)
     return row
   })
   await page.goto('https://todo.test/')
   const ui = page.frameLocator('iframe')
   const button = name => ui.getByRole('button', { name, exact: true })
-  const selected = ui.locator('li[aria-current=true]')
-  await selected.getByText('Legacy task').waitFor()
-  await button('Turn off new task notifications').waitFor()
-  await button('Hide titles on this device').waitFor()
-  await create(ctx, { title: 'From client', idempotencyKey: 'client' })
+  const until = async (what, check) => {
+    for (let i = 0; i < 60; i++) { if (check()) return; await page.waitForTimeout(50) }
+    assert.fail(`${what}: ${JSON.stringify([[...rows.values()], [...reminders.values()]])}`)
+  }
+  const task = title => [...rows.values()].find(r => r.fields.title === title)
+  const minutes = id => { const r = [...reminders.values()].find(r => r.definition.task.id === id); return r?.nextAt && Math.round((r.nextAt - Date.now()) / 60_000) }
+  const shot = async name => process.env.SHOTS && page.screenshot({ path: join(process.env.SHOTS, `todo-${name}.png`) })
+  const drag = async (from, to) => {
+    await page.mouse.move(...from); await page.mouse.down()
+    await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, { steps: 5 }); await page.mouse.move(...to, { steps: 5 })
+    await page.mouse.up()
+  }
+  const box = async target => target.boundingBox()
+
+  // Scope: a link picks its task, the dots set its time, and a tap finishes it.
+  await ui.locator('.sc-row.on').getByText('Water the plants').waitFor()
+  const track = await box(ui.locator('.sc-row.on .sc-track'))
+  await page.mouse.click(track.x + track.width * 5 / 14, track.y + track.height / 2)
+  await until('slide to 25 minutes', () => minutes('legacy') === 25)
+  assert.equal([...reminders.values()][0].definition.action.notify.title, 'Water the plants')
+  const add = ui.getByLabel('Add a task')
+  await add.fill('Stretch in 20m')
+  await add.press('Enter')
+  await until('quick add', () => minutes(task('Stretch')?.id) === 20)
+  await shot('scope')
+  await button('Finish Water the plants').click()
+  await until('finish', () => rows.get('legacy').fields.completed)
+  await button('Undo').click()
+  await until('undo', () => !rows.get('legacy').fields.completed && minutes('legacy') === 25)
+  await ui.locator('.sc-row').getByText('Buy milk').click()
+  await ui.locator('.sc-row.on').getByText('Buy milk').click()
+  await ui.getByLabel('Task name').fill('Buy oat milk')
+  await ui.getByLabel('Task name').press('Enter')
+  await until('rename', () => rows.get('milk').fields.title === 'Buy oat milk')
+  await ui.locator('.sc-row.on').getByRole('button', { name: 'Delete' }).click()
+  await until('delete', () => !rows.has('milk'))
+  await button('Undo').click()
+  await until('restore', () => task('Buy oat milk'))
+  seed('remote', 'From an agent')
   await page.evaluate(() => window.changed())
-  await ui.getByText('From client').waitFor()
-  await selected.getByText('Remind me').click()
-  await button('Preview time').click()
-  await button('Save reminder').click()
-  await selected.getByText('Personal reminder').waitFor()
-  const reminder = [...reminders.values()][0]
-  assert.equal(reminder.definition.task.id, 'legacy')
-  assert.equal(reminder.definition.action.notify.url, '/todos/legacy')
-  await button('Enable alerts here').click()
-  await ui.getByText(/Allow browser notifications/).waitFor()
-  assert.equal(reminders.size, 1)
-  await button('Start focus').click()
-  await button('Add timer').click()
-  await ui.getByText('Timer · 1500s').waitFor()
-  assert.equal(reminders.size, 3)
-  assert.equal(await ui.locator('body').evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
-  const focus = ui.locator('.reminder').filter({ hasText: 'Focus session' })
-  await focus.getByText('Pause').click()
-  await focus.getByText('Resume').click()
-  await focus.getByText('+5 min').click()
-  await focus.getByText('Snooze 10 min').click()
-  await focus.getByText('History').click()
-  await focus.getByText(/fired · accepted/).waitFor()
-  assert.equal(reminders.get('focus').revision, 5)
-  assert.ok(Math.abs(reminders.get('focus').nextAt - Date.now() - 600_000) < 5000)
-  await focus.getByText('Cancel').click()
-  await focus.waitFor({ state: 'detached' })
-  assert.equal(reminders.get('focus').status, 'cancelled')
-  assert.equal([...reminders.values()].at(-1).status, 'active')
-  await selected.getByText('Change time').click()
-  await button('Preview time').click()
-  put({ id: 'legacy', fields: { title: 'Updated', completed: false } })
-  await page.evaluate(() => window.changed())
-  await ui.getByText(/task or reminder changed/).waitFor()
-  assert.ok(await button('Save reminder').isDisabled())
+  await ui.getByText('From an agent').waitFor()
+
+  // Dial: drag a row onto three o'clock's side of the ring.
+  await button('Dial').click()
+  const ring = await box(ui.locator('.di-stage canvas')), row = await box(ui.locator('.di-row').filter({ hasText: 'Call the vet' }).locator('.handle'))
+  await drag([row.x + row.width / 2, row.y + row.height / 2], [ring.x + ring.width / 2 + Math.min(ring.width, ring.height) / 2 - 30, ring.y + ring.height / 2])
+  await until('drop on the ring', () => minutes('call') > 0)
+  const dropped = new Date([...reminders.values()].find(r => r.definition.task.id === 'call').nextAt)
+  assert.equal(dropped.getHours() % 12, 3)
+  await shot('dial')
+
+  // Deck: swipe the front card away.
+  await button('Deck').click()
+  const before = [...rows.values()].filter(r => r.fields.completed).length
+  const card = await box(ui.locator('.de-card'))
+  await drag([card.x + 80, card.y + 60], [card.x + 300, card.y + 60])
+  await until('swipe right', () => [...rows.values()].filter(r => r.fields.completed).length === before + 1)
+  await page.waitForTimeout(600)
+  await shot('deck')
+
+  // Pads: tap to finish and tap again to reopen.
+  await button('Pads').click()
+  const pad = ui.getByRole('checkbox').filter({ hasText: 'From an agent' })
+  await pad.click()
+  await until('light a pad', () => rows.get('remote').fields.completed)
+  await page.waitForTimeout(600)
+  await shot('pads')
+  await pad.click()
+  await until('unlight a pad', () => !rows.get('remote').fields.completed)
+
+  // Tape: pull a chip up onto the day.
+  await button('Tape').click()
+  const chip = await box(ui.locator('.ta-chip').filter({ hasText: 'From an agent' }))
+  const tape = await box(ui.locator('.ta-view'))
+  await drag([chip.x + 14, chip.y + chip.height / 2], [chip.x + 60, tape.y + 260])
+  await until('drop on the tape', () => minutes('remote') > 30)
+  await shot('tape')
+
+  // A failed save says so and puts the task back.
+  broken = true
+  await ui.locator('.ta-task .mark').first().click()
+  await ui.getByText('Access revoked').waitFor()
+  await until('nothing lost', () => [...rows.values()].filter(r => r.fields.completed).length === before + 1)
+  broken = false
+  await button('Done tasks and settings').click()
+  await shot('done')
+  const reopen = ui.getByRole('button', { name: /^Reopen/ }).first()
+  await reopen.click()
+  await until('reopen', () => [...rows.values()].every(r => !r.fields.completed))
+  await button('Tell me about new tasks').click()
   await button('Close').click()
-  await selected.getByText('Edit').click()
-  assert.ok(await ui.getByLabel('Edit task').evaluate(input => document.activeElement === input))
-  await ui.getByLabel('Edit task').fill('My draft')
-  put({ id: 'legacy', fields: { title: 'Remote edit', completed: false } })
-  await page.evaluate(() => window.changed())
-  await ui.getByText(/Your draft remains/).waitFor()
-  assert.equal(await ui.getByLabel('Edit task').inputValue(), 'My draft')
-  await button('Cancel').first().click()
-  await ui.getByRole('checkbox', { name: 'Remote edit' }).click()
-  await button('Completed').click()
-  await ui.getByText('Remote edit').waitFor()
-  await button('Next occurrence').click()
-  await selected.getByText('Remote edit').waitFor()
-  assert.equal(rows.get('legacy').fields.completed, true)
-  assert.equal(rows.size, 3)
-  const linkedId = [...rows.keys()].at(-1)
-  rows.delete(linkedId)
-  await page.evaluate(() => window.changed())
-  await ui.getByText(/no longer exists/).waitFor()
-  denied = true
-  await page.evaluate(() => window.changed())
-  await ui.getByText(/Access revoked/).waitFor()
-  assert.equal(await ui.getByText('From client').count(), 0)
+  assert.equal(await ui.locator('body').evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+
+  // The last view comes back, on a wide screen too.
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.reload()
+  await ui.locator('.ta-tape').waitFor()
+  await shot('tape-wide')
   assert.deepEqual(errors, [])
 })

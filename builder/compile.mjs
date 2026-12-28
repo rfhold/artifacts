@@ -25,7 +25,7 @@ const framework = solid && require('vite-plugin-solid')({ babel: { inputSourceMa
 const main = join(shell, solid ? 'main.tsx' : 'main.ts')
 const starter = solid ? './App' : './App.svelte'
 const dot = new Map(['dot', 'controls', 'charts', 'time', 'media', 'feedback', 'spatial',
-  'motion', 'input', 'layout'].map(name => [`shell:${name}`,
+  'motion', 'input', 'layout', 'dots'].map(name => [`shell:${name}`,
   solid && ['controls', 'charts', 'time'].includes(name)
     ? join(shell, `${name}.tsx`) : require.resolve(`@artifacts/dot/${name}`)]))
 const runtime = solid

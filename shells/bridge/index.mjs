@@ -6,11 +6,22 @@ let closed
 let sequence = 0
 let onRoute
 const pending = new Map()
+let memory = {}
 
 export function setDirty(dirty) {
   if (window.parent !== window) {
     ready().then(() => port.postMessage({ type: 'navigation.dirty', dirty: !!dirty })).catch(() => {})
   }
+}
+
+// Small per-browser preferences, such as the last view. Apps run on an opaque origin without storage.
+export async function recall(key) {
+  await ready()
+  return memory[key]
+}
+export function remember(key, value) {
+  memory[key] = String(value)
+  ready().then(() => port?.postMessage({ type: 'memory.set', key, value: memory[key] })).catch(() => {})
 }
 
 export function connectNavigation(route, change) {
@@ -154,6 +165,7 @@ function ready() {
       clearTimeout(timeout)
       aliases = event.data.servers
       canSavePdf = event.data.savePdf === true
+      memory = event.data.memory ?? {}
       port = event.ports[0]
       port.onmessage = receive
       port.onmessageerror = close
