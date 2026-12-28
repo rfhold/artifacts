@@ -89,6 +89,11 @@ html, body { margin: 0; background: #000; color-scheme: dark }
 }
 .home .panel { margin-block: .9rem }
 .home .panel figure { width: min(100%, 44rem); margin-inline: auto }
+.home .tasks { grid-template-columns: minmax(0, 1fr); max-width: 48rem; margin-inline: auto; overflow-wrap: anywhere }
+.home .tasks .heading { margin: 0 }
+.home .tasks select { max-width: 100% }
+.home .tasks input, .home .tasks .row bdi { flex: 1 1 12rem; min-width: 0 }
+.home .tasks .row { border-top: 1px solid var(--line) }
 .home .notice { display: flex; position: sticky; top: 5rem; z-index: 1; background: var(--plate) }
 .home .device { padding: .35rem; grid-template-rows: 1fr auto }
 .home .device.lit { border-color: #edca8b60; background: linear-gradient(135deg, #211b12, #0b0b0b) }

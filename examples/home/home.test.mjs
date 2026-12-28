@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { actionsOf, camera, catalog, discover, history, overview, profile, project, roomsOf, snapshot } from './src/home.js'
+import { actionsOf, camera, catalog, discover, history, overview, profile, project, roomsOf, snapshot, stateSubscription, streamRecovery } from './src/home.js'
 import { command, controls, send } from './src/controls.js'
+import { canComplete, changeTask, taskList, taskLists, validSummary } from './src/tasks.js'
 
 const resident = profile({ mode: 'resident', controls: true, temperatureUnit: '°C' })
 const signal = new AbortController().signal
@@ -11,6 +12,18 @@ const light = row('light.desk')
 const entity = project({ entities: [light] }, null, resident)[0]
 const actions = ['light.turn_on', 'light.turn_off', 'lock.unlock', 'home_assistant.restart']
 const level = controls(entity, actions, resident).find(choice => choice.field)
+
+test('a new interruption during recovery requires a later snapshot', async () => {
+  let stale = false
+  const recovery = streamRecovery(value => { stale = value })
+  recovery.interrupt()
+  const read = Promise.resolve().then(recovery.begin())
+  recovery.interrupt()
+  await read
+  assert.equal(stale, true)
+  recovery.begin()()
+  assert.equal(stale, false)
+})
 
 test('legacy raw catalog, tool discovery and room metadata', async () => {
   const server = {
@@ -164,4 +177,155 @@ test('a scoped resident sees 94 entities over two pages and reads exact history 
   const sample = await history(server, result.items.slice(0, 1), 1, signal, caps.history)
   assert.equal(sample.points[0].state, 'off')
   assert.equal(reads.length, 3)
+})
+
+const todo = 'smarthome://todo'
+const tools = ['todo_add_item', 'todo_complete_item']
+const target = { entity_id: 'todo.fixture', uri: `${todo}/todo.fixture`, availability: 'available',
+  friendly_name: 'Tasks', actions: { 'todo.add_item': {}, 'todo.complete_item': {} } }
+const task = { uid: 'a', summary: 'Example', status: 'needs_action' }
+const initial = { owner: 'home_assistant', entity_id: target.entity_id, revision: 'A'.repeat(43),
+  actions: target.actions, items: [task] }
+
+function fixture() {
+  return {
+    catalog: { owner: 'home_assistant', lists: [target] },
+    list: initial, calls: [], reads: [],
+    async readResource({ uri }) {
+      this.reads.push(uri)
+      if (uri === todo) return response(uri, this.catalog)
+      if (uri === target.uri) return response(uri, this.list)
+      throw Error('Unexpected resource')
+    },
+    async callTool(call) {
+      this.calls.push(call)
+      const add = call.name === 'todo_add_item'
+      this.list = { ...initial, revision: 'B'.repeat(43), items: add
+        ? [task, { ...task, uid: 'b', summary: call.arguments.summary }] : [{ ...task, status: 'completed' }] }
+      return { structuredContent: { owner: initial.owner, entity_id: target.entity_id,
+        action: add ? 'todo.add_item' : 'todo.complete_item', acknowledged: true, pending: true, effects_verified: false } }
+    },
+  }
+}
+const load = async server => taskList(server, (await taskLists(server, signal))[0], signal)
+
+test('native list and inbox discovery require explicit resident opt-in, separate from controls', async () => {
+  for (const mode of ['guest', 'display', 'resident', undefined]) {
+    for (const enabled of [true, false, 'true']) {
+      const options = profile({ mode, tasks: enabled, notifications: enabled })
+      const valid = mode === 'resident' && enabled === true
+      const reads = []
+      const server = {
+        listResources: async () => ({ resources: ['capabilities', 'todo', 'notifications'].map(name => ({ uri: `smarthome://${name}` })) }),
+        listEvents: async () => ({ events: [] }),
+        listTools: async () => ({ tools: [...tools, 'execute', 'todo_delete_item'].map(name => ({ name })) }),
+        readResource: async ({ uri }) => {
+          reads.push(uri)
+          return response(uri, { notifications: [{ id: '1', title: null, message: 'old' }, { id: '2', title: '<b>', message: 'new' }] })
+        },
+      }
+      const caps = await discover(server, options, signal)
+      assert.equal(caps.tasks, valid)
+      assert.deepEqual(caps.taskTools, valid ? tools : [])
+      assert.equal(caps.notifications, valid)
+      assert.deepEqual(caps.actions, [])
+      const data = await snapshot(server, options, caps, signal)
+      assert.deepEqual(reads, valid ? ['smarthome://notifications'] : [])
+      assert.deepEqual(data.messages?.map(entry => entry.id), valid ? ['2', '1'] : undefined)
+      assert.deepEqual(project({ entities: [row('todo.private')] }, null, options), [])
+    }
+  }
+})
+
+test('state subscriptions use unique bounded ordinary entities and no resume parameters', () => {
+  const items = [entity, entity, { id: 'camera.one', domain: 'camera' }, { id: 'todo.one', domain: 'todo' },
+    { id: 'person.one', group: 'presence' }, { id: 'sensor.other', domain: 'sensor' }]
+  assert.deepEqual(stateSubscription(items, 'targets'),
+    { name: 'entity.state.changed', arguments: { entity_ids: ['light.desk', 'sensor.other'] } })
+  assert.equal(stateSubscription([], 'targets'), null)
+  assert.equal(stateSubscription(items, false), null)
+  const ids = Array.from({ length: 280 }, (_, n) => ({ id: `sensor.fixture_${n}`, domain: 'sensor' }))
+  assert.equal(stateSubscription(ids, 'targets').arguments.entity_ids.length, 256)
+})
+
+test('native lists validate owner, exact links, revision, statuses, unique IDs and limits', async () => {
+  const server = fixture()
+  server.catalog = { ...server.catalog, lists: [{ ...target, uri: 'smarthome://todo/todo.other' }] }
+  await assert.rejects(load(server))
+  assert.deepEqual(server.reads, [todo])
+  for (const change of [{ owner: 'other' }, { entity_id: 'todo.other' }, { revision: '' },
+    { items: [task, task] }, { items: [{ ...task, status: 'deleted' }] },
+    { items: [{ ...task, uid: 'a'.repeat(257) }] }, { items: Array(257).fill(task) }]) {
+    const server = fixture()
+    server.list = { ...initial, ...change }
+    await assert.rejects(load(server))
+  }
+  assert(validSummary('é'.repeat(128)))
+  for (const text of [' ', '\n', 'two\nlines', 'a\tb', 'é'.repeat(129)]) assert(!validSummary(text))
+})
+
+test('only authorized actions on exact pending, unambiguous items reach typed tools', async () => {
+  for (const change of [{ summary: 'Added' }, { uid: 'a' }]) {
+    const server = fixture()
+    const list = await load(server)
+    let dispatched = 0
+    const result = await changeTask(server, list, tools, change, signal, () => dispatched++)
+    assert.equal(dispatched, 1)
+    assert.equal(result.status, 'observed')
+    assert.deepEqual(server.calls, [{ name: change.uid ? 'todo_complete_item' : 'todo_add_item',
+      arguments: { entity_id: target.entity_id, expected_revision: initial.revision, ...change } }])
+    assert.deepEqual(server.reads, [todo, target.uri, target.uri, target.uri])
+    assert.equal(result.list.revision, 'B'.repeat(43))
+  }
+  const server = fixture()
+  server.list = { ...initial, items: [task, { uid: 'b', summary: task.uid, status: 'completed' }] }
+  const list = await load(server)
+  for (const uid of ['a', 'b', 'missing']) assert(!canComplete(list, uid))
+  for (const change of [{ uid: 'a' }, { uid: 'b' }, { summary: '' }]) {
+    await changeTask(server, list, tools, change, signal, assert.fail)
+  }
+  await changeTask(server, list, [], { summary: 'Add' }, signal, assert.fail)
+  server.list = { ...initial, actions: {} }
+  await changeTask(server, list, tools, { summary: 'Add' }, signal, assert.fail)
+  assert.deepEqual(server.calls, [])
+})
+
+test('stale revisions refresh before dispatch; rejected and uncertain writes refresh without replay', async () => {
+  for (const scenario of ['preflight', 'not_allowed', 'revision_conflict', 'timeout', 'mutation_outcome_unknown', 'pending', 'wrong target']) {
+    const server = fixture()
+    const list = await load(server)
+    const changed = { ...initial, revision: 'B'.repeat(43), items: [] }
+    if (scenario === 'preflight') server.list = changed
+    server.callTool = async call => {
+      server.calls.push(call)
+      server.list = changed
+      if (scenario === 'timeout') throw Error('Disconnected')
+      if (['pending', 'wrong target'].includes(scenario)) return { structuredContent: {
+        acknowledged: true, pending: true, owner: initial.owner, action: 'todo.add_item',
+        entity_id: scenario === 'pending' ? target.entity_id : 'todo.other' } }
+      return { isError: true, structuredContent: { error: { code: scenario } } }
+    }
+    const result = await changeTask(server, list, tools, { summary: 'Add' }, signal, () => {})
+    assert.equal(result.status, ['preflight', 'not_allowed', 'revision_conflict'].includes(scenario)
+      ? 'changed' : scenario === 'pending' ? 'pending' : 'unknown')
+    assert.equal(result.list.revision, changed.revision)
+    assert.equal(server.calls.length, scenario === 'preflight' ? 0 : 1)
+  }
+})
+
+test('cancellation stops a preflight and preserves uncertainty after dispatch', async () => {
+  for (const before of [true, false]) {
+    const server = fixture()
+    const list = await load(server)
+    const controller = new AbortController()
+    if (before) controller.abort()
+    server.callTool = async call => {
+      server.calls.push(call)
+      controller.abort()
+      throw Error('Page closed')
+    }
+    const result = await changeTask(server, list, tools, { uid: task.uid }, controller.signal, () => {})
+    assert.equal(result.status, before ? 'changed' : 'unknown')
+    assert.equal(server.calls.length, before ? 0 : 1)
+  }
 })

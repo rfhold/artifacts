@@ -5,15 +5,17 @@
   import { navigation } from 'shell:navigation'
   import 'shell:dot'
   import { directionalFocus } from 'shell:input'
-  import { clock, discover, groups, overview, profile, roomsOf, snapshot, stateText, title } from './home.js'
+  import { clock, discover, groups, overview, profile, roomsOf, snapshot, stateSubscription, stateText, streamRecovery, title } from './home.js'
   import { controls, displayValue, send } from './controls.js'
   import Activity from './Activity.svelte'
   import ControlPanel from './ControlPanel.svelte'
   import Cameras from './Cameras.svelte'
+  import Tasks from './Tasks.svelte'
   import './home.css'
 
   const options = profile(config)
   const tabs = { '/': 'Overview', '/rooms': 'Rooms', '/devices': 'Devices',
+    ...(options.tasks ? { '/tasks': 'Tasks' } : {}),
     ...(options.cameras ? { '/cameras': 'Cameras' } : {}),
     ...(!options.display ? { '/activity': 'Activity', '/rules': 'Automations' } : {}) }
   let path = $state(navigation.current())
@@ -40,11 +42,15 @@
   let busy = $state(false)
   let error = $state('')
   let subscribed = $state(false)
+  let streamStale = $state(false)
+  const recovery = streamRecovery(value => { streamStale = value })
+  let tasks = $state()
+  let taskGuard = $state.raw(null)
   let idle = $state(false)
   let review = $state.raw(null)
   let result = $state('')
   let operation = $state('')
-  let disabled = $derived(!data || now - data.at > 60000 || Boolean(error) || !!operation)
+  let disabled = $derived(!data || streamStale || now - data.at > 60000 || Boolean(error) || !!operation)
   let uncertain = $state(false)
   let uncertainAt = $state(0)
   let searchBox = $state()
@@ -80,38 +86,54 @@
     selectedId = search = room = trigger = condition = action = ''
     capabilities = { actions: [] }
     subscribed = false
+    streamStale = false
     busy = false
     sheet?.close()
     confirm?.close()
   }
   function schedule() {
-    queue ??= setTimeout(() => { queue = null; refresh() }, 2000)
+    queue ??= setTimeout(() => {
+      queue = null
+      if (busy || operation) schedule()
+      else refresh()
+    }, 2000)
   }
   async function subscribe() {
-    const ids = devices.filter(item => item.group !== 'presence' && item.domain !== 'todo').map(item => item.id).sort().slice(0, 256)
-    const args = capabilities.stream === 'targets' ? { entity_ids: ids } : {}
-    const key = JSON.stringify(args)
-    if (key !== streamKey || !capabilities.stream || !ids.length) {
+    const subscription = stateSubscription(devices, capabilities.stream)
+    const key = JSON.stringify(subscription)
+    if (key !== streamKey || !subscription) {
       stream?.abort()
       subscribed = false
       streamKey = key
     }
-    if (!capabilities.stream || !ids.length || (stream && !stream.signal.aborted) || Date.now() < retryAfter) return
+    if (!subscription || (stream && !stream.signal.aborted) || Date.now() < retryAfter) return
     const watcher = new AbortController()
     stream = watcher
+    const lost = () => {
+      if (watcher.signal.aborted) return
+      subscribed = false
+      recovery.interrupt()
+      watcher.abort()
+      schedule()
+      retryAfter = Date.now() + 30000
+    }
+    let watchdog = setTimeout(lost, 35000)
     try {
-      for await (const frame of server.streamEvents({ name: 'entity.state.changed', arguments: args }, { signal: watcher.signal })) {
+      for await (const frame of server.streamEvents(subscription, { signal: watcher.signal })) {
         if (watcher.signal.aborted) return
-        if (frame.method === 'notifications/events/active') subscribed = true
+        clearTimeout(watchdog)
+        watchdog = setTimeout(lost, 35000)
+        if (frame.method === 'notifications/events/active') {
+          subscribed = true
+          recovery.interrupt()
+        }
         if (frame.method === 'notifications/events/terminated') break
+        if (frame.params?.truncated) recovery.interrupt()
         if (frame.method !== 'notifications/events/heartbeat' || frame.params?.truncated) schedule()
       }
     } catch { /* Periodic snapshots continue without a stream. */ }
-    if (watcher.signal.aborted) return
-    subscribed = false
-    watcher.abort()
-    schedule()
-    retryAfter = Date.now() + 30000
+    finally { clearTimeout(watchdog) }
+    lost()
   }
   async function refresh() {
     if (document.hidden || !connection || connection.signal.aborted || busy || operation || idle) return
@@ -119,6 +141,7 @@
     clearTimeout(timer)
     const controller = new AbortController()
     request = controller
+    const recovered = recovery.begin()
     try {
       await mcp.ready()
       controller.signal.throwIfAborted()
@@ -130,6 +153,7 @@
       const latest = await snapshot(server, options, next, controller.signal)
       if (controller.signal.aborted) return
       data = latest
+      recovered()
       subscribe()
       if (room && !rooms.some(area => area.name === room)) room = ''
       now = Date.now()
@@ -271,7 +295,7 @@
   <header>
     <h1>Home</h1>
     <time>{new Date(now).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</time>
-    {#if !idle}<button disabled={busy || !!operation} onclick={refresh}>{busy ? 'Refresh…' : 'Refresh'}</button>{/if}
+    {#if !idle}<button disabled={busy || !!operation} onclick={() => { tasks?.refresh(); refresh() }}>{busy ? 'Refresh…' : 'Refresh'}</button>{/if}
   </header>
   {#if idle}
     <section class="panel"><h2>Display asleep</h2><button onclick={() => { input(); idle = false; refresh() }}>Show overview</button></section>
@@ -296,14 +320,21 @@
     {#if error}<p class="notice" role="alert">{error}</p>
     {:else if !data}<p role="status">Connect to Home Assistant…</p>
     {:else}
-      <p class="status" class:warn={now - data.at > 60000}>
-        {now - data.at > 60000 ? 'Stale' : subscribed ? 'Connected' : 'Last check'} · {clock(data.at)}
-        {#if !options.controls || !capabilities.actions.length} · Read only{/if}
+      <p class="status" class:warn={streamStale || now - data.at > 60000}>
+        {streamStale || now - data.at > 60000 ? 'Stale' : subscribed ? 'Connected' : 'Last check'} · {clock(data.at)}
+        {#if !options.controls || !capabilities.actions.length} · Devices read only{/if}
         {#if data.partial} · Partial inventory{/if}
         {#if data.roomsPartial} · Room coverage incomplete{/if}
         {#if data.privateGap} · Private updates unavailable{/if}
       </p>
-      {#if !items.length}<p>No devices available for this account.</p>
+      {#if page === '/tasks' && options.tasks}
+        {#if capabilities.tasks}
+          <Tasks bind:this={tasks} bind:guard={taskGuard} {server}
+            tools={options.readOnlyDomains.includes('todo') ? [] : capabilities.taskTools} />
+        {:else}
+          <p>Home Assistant lists unavailable. Check task access.</p>
+        {/if}
+      {:else if !items.length && page !== '/activity'}<p>No devices available for this account.</p>
       {:else if page === '/cameras'}
         <Cameras items={items.filter(item => item.camera_uri)} {server} />
       {:else if page === '/activity'}
@@ -311,7 +342,7 @@
           <section class="panel">
             <h2>Home Assistant inbox</h2>
             <small>Latest notifications · Temporary history</small>
-            {#each data.messages as message}
+            {#each data.messages as message (message.id)}
               <details><summary>{message.title ?? 'Notification'} · {clock(message.observed_at)}</summary><p>{message.message}</p></details>
             {:else}<p>No notifications.</p>{/each}
           </section>

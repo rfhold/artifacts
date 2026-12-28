@@ -4,7 +4,7 @@ const presence = ['person', 'device_tracker', 'zone']
 export const groups = {
   light: 'Lights', scene: 'Scenes', climate: 'Climate', fan: 'Fans', media_player: 'Media',
   switch: 'Switches', security: 'Entries & safety', environment: 'Air & comfort',
-  motion: 'Motion', weather: 'Weather', todo: 'Tasks', presence: 'Occupancy',
+  motion: 'Motion', weather: 'Weather', presence: 'Occupancy',
   button: 'Buttons', sensor: 'Sensors', other: 'More',
 }
 export const title = value => String(value ?? '').replaceAll('_', ' ').replace(/^\w/, s => s.toUpperCase())
@@ -20,6 +20,7 @@ export function profile(config) {
     cameras: resident && config.cameras === true,
     presence: resident && config.presence === true,
     notifications: resident && config.notifications === true,
+    tasks: resident && config.tasks === true,
     history: resident && config.history === true,
     temperatureUnit: config.temperatureUnit,
     roomLayout: Array.isArray(config.roomLayout) ? config.roomLayout : [],
@@ -48,7 +49,7 @@ export function project(catalog, devices, options) {
     const domain = id.split('.')[0]
     if (item.domain && item.domain !== domain) continue
     if (domain === 'camera' && !options.cameras || presence.includes(domain) && !options.presence) continue
-    if (!options.resident && ['todo', 'automation', 'calendar', 'notify'].includes(domain)) continue
+    if (domain === 'todo' || !options.resident && ['automation', 'calendar', 'notify'].includes(domain)) continue
     const group = groupFor({ ...item, domain })
     if (options.display && !['environment', 'weather', 'light', 'climate', 'fan'].includes(group)) continue
     const meta = metadata.get(id)
@@ -85,7 +86,6 @@ export function stateText(item) {
     return state === 'on' ? 'Detected' : 'Clear'
   }
   if (item.group === 'presence') return state === 'home' ? 'Home' : state === 'not_home' ? 'Away' : 'Unknown'
-  if (domain === 'todo') return `${state} open`
   return `${title(state)}${unit ? ` ${unit}` : ''}`
 }
 
@@ -105,7 +105,6 @@ export function overview(items) {
     ['security', 'Open or active', known(entries, ['open', 'on', 'unlocked'], ['closed', 'off', 'locked'])],
     ['climate', 'Climate', by('climate').map(stateText).join(' · ')],
     ['presence', 'At home', people.length && known(people, ['home'], ['not_home'])],
-    ['todo', 'Tasks', by('todo').map(stateText).join(' · ')],
   ].filter(([group, , value]) => value && by(group).length)
 }
 
@@ -146,35 +145,59 @@ export async function discover(server, options, signal) {
   const request = { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) }
   const [resources, tools, events, templates] = await Promise.allSettled([
     server.listResources({}, request),
-    options.controls || options.history ? server.listTools({}, request) : null,
+    options.controls || options.history || options.tasks ? server.listTools({}, request) : null,
     server.listEvents({}, request),
     options.history ? server.listResourceTemplates({}, request) : null,
   ])
   signal.throwIfAborted()
   const listed = key => resources.value?.resources?.some(item => item.uri === `smarthome://${key}`)
   const stream = events.value?.events?.find(event => event.name === 'entity.state.changed')
+  const targets = listed('capabilities') || stream?.inputSchema?.properties?.entity_ids ||
+    stream?.inputSchema?.required?.includes('entity_ids')
   const historyUri = templates.value?.resourceTemplates?.some(resource =>
     resource.uriTemplate === 'smarthome://history/{entity_id}/{start}/{end}')
   const direct = options.controls ? (tools.value?.tools ?? [])
     .map(tool => tool.name)
     .filter(name => /^(light|switch|scene|climate|media_player|fan)_/.test(name))
     .map(name => name.replace(/^(media_player|[^_]+)_/, '$1.')) : []
+  const tasks = options.tasks && listed('todo')
   return {
+    entities: !listed('capabilities') || listed('entities'),
     devices: listed('devices') ?? true,
     scoped: listed('capabilities'),
     presence: options.presence && listed('presence'),
     notifications: options.notifications && listed('notifications'),
+    tasks,
+    taskTools: tasks ? (tools.value?.tools ?? []).map(tool => tool.name)
+      .filter(name => ['todo_add_item', 'todo_complete_item'].includes(name)) : [],
     direct,
     actions: options.controls ? [...new Set([...direct, ...actionsOf(tools.value?.tools, 'execute')])] : [],
     history: options.history && (historyUri ? 'resource' : actionsOf(tools.value?.tools, 'query').includes('history.get') && 'query'),
-    stream: stream && (!stream.inputSchema?.required?.length ? 'all' :
-      stream.inputSchema.required.join() === 'entity_ids' && 'targets'),
+    stream: stream && (targets ? 'targets' : !stream.inputSchema?.required?.length && 'all'),
   }
+}
+
+export function streamRecovery(setStale) {
+  let generation = 0
+  return {
+    interrupt() { generation++; setStale(true) },
+    begin() {
+      const start = generation
+      return () => { if (generation === start) setStale(false) }
+    },
+  }
+}
+
+export function stateSubscription(items, mode) {
+  const ids = [...new Set(items.filter(item => item.group !== 'presence' &&
+    !['camera', 'todo', 'notify'].includes(item.domain)).map(item => item.id))].sort().slice(0, 256)
+  if (!mode || !ids.length) return null
+  return { name: 'entity.state.changed', arguments: mode === 'targets' ? { entity_ids: ids } : {} }
 }
 
 export async function snapshot(server, options, capabilities, signal) {
   const [entities, devices, occupancy, inbox] = await Promise.all([
-    catalog(server, 'entities', signal),
+    capabilities.entities === false ? { entities: [] } : catalog(server, 'entities', signal),
     capabilities.devices && !capabilities.scoped ? catalog(server, 'devices', signal).catch(() => null) : null,
     capabilities.presence ? read(server, 'smarthome://presence', signal).catch(() => null) : null,
     capabilities.notifications ? read(server, 'smarthome://notifications', signal).catch(() => null) : null,
@@ -188,7 +211,7 @@ export async function snapshot(server, options, capabilities, signal) {
   return {
     items: project(entities, devices, options), at: Date.now(), partial: entities.truncated,
     roomsPartial: !capabilities.scoped && (!devices || devices.truncated),
-    messages: inbox?.notifications?.slice(0, 64),
+    messages: inbox?.notifications?.slice(-64).reverse(),
     privateGap: capabilities.presence && !occupancy || capabilities.notifications && !inbox,
   }
 }
