@@ -128,7 +128,7 @@ impl Metadata {
     pub(super) fn allowed_scopes(&self) -> Result<Vec<String>> {
         match &self.scope {
             Some(s) => scopes(s),
-            None => Ok(super::SCOPES.iter().map(|s| s.to_string()).collect()),
+            None => Ok(super::all_scopes().map(String::from).collect()),
         }
     }
 

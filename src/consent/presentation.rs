@@ -59,6 +59,19 @@ fn list(html: &mut String, label: &str, values: &[Value], empty: &str) {
 
 pub(super) fn permissions(manifest: &Value) -> String {
     let mut html = String::new();
+    if let Some(files) = manifest["server"].as_object() {
+        html.push_str("<article><h4>Server handlers</h4><p>Server code can use the grants below as you. Authorized MCP clients can invoke externally published handlers. Changes to these files require review unless you trust future versions from this owner.</p><details><summary>Files and SHA-256 digests</summary>");
+        for (path, digest) in files {
+            write!(
+                html,
+                "<p><bdi>{}</bdi> <code>{}</code></p>",
+                escape(path),
+                text(digest)
+            )
+            .unwrap();
+        }
+        html.push_str("</details></article>");
+    }
     let mut stores = BTreeMap::new();
     for (name, pin) in manifest["imports"].as_object().into_iter().flatten() {
         write!(
@@ -152,6 +165,11 @@ pub(super) fn permissions(manifest: &Value) -> String {
                 items(&grant["resourcePrefixes"]),
                 "<strong>No prefix restriction</strong>",
             );
+            if actions.iter().any(|op| {
+                op == "BRIDGE_OPERATION_LIST_SKILLS" || op == "BRIDGE_OPERATION_GET_SKILL"
+            }) {
+                html.push_str("<dt>Skills</dt><dd>URI restrictions also apply to skill manifests and references. Reading file contents requires Read resource.</dd>");
+            }
         }
         if items(&manifest["publicAccess"]).iter().any(|v| v == alias) {
             html.push_str("<dt>Public access</dt><dd><strong>Public visitors can use this store grant.</strong></dd>");
@@ -185,7 +203,7 @@ mod tests {
     fn shows_broad_and_restricted_grants_without_injecting_markup() {
         let mut manifest = crate::access::manifest(&json!({
             "bindings":[
-                {"alias":"remote","connectionId":"00000000-0000-0000-0000-000000000001","operations":[3]},
+                {"alias":"remote","connectionId":"00000000-0000-0000-0000-000000000001","operations":[3,10,11,14,15]},
                 {"alias":"local","connectionId":"artifacts","operations":[3],"tools":["get_record"],"resourcePrefixes":["artifacts://stores/test/"]}
             ],
             "imports":{"widget":{"artifactId":"library","version":1,"bindings":{"data":"store-id"},
@@ -196,6 +214,11 @@ mod tests {
         let html = permissions(&manifest);
         for expected in [
             "Call tool",
+            "List skills",
+            "Get skill",
+            "List prompts",
+            "Get prompt",
+            "skill manifests and references",
             "get_record",
             "artifacts://stores/test/",
             "Public visitors",

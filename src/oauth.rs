@@ -611,6 +611,16 @@ impl Service {
         let actor = self.actor().await?;
         let id = uuid(id)?;
         let (mut tx, remote, secrets) = self.lock(id, &actor, Some("authorized"), None).await?;
+        if crate::endpoints::GUEST.try_with(|_| ()).is_ok()
+            && provider::url(&remote.endpoint)?
+                .origin()
+                .ascii_serialization()
+                == crate::identity::origin()
+        {
+            return Err(Status::permission_denied(
+                "Recursive endpoint delegation is disabled",
+            ));
+        }
         let (token, grant_id) = if remote.auth == "dcr" {
             let auth = || Status::unauthenticated("Authorize this server first");
             let (mut secrets, grant_id) = secrets.ok_or_else(auth)?;

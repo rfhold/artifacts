@@ -3,6 +3,7 @@ use crate::{
     rpc::*,
 };
 use futures::{StreamExt, stream::BoxStream};
+use rmcp::model::{SKILLS_EXTENSION_ID, skill_name_from_uri};
 use serde_json::{Value, json};
 use tonic::{Request, Response, Status};
 
@@ -42,6 +43,8 @@ fn operation(method: &str) -> Result<BridgeOperation, Status> {
         "events/stream" => StreamEvents,
         "prompts/list" => ListPrompts,
         "prompts/get" => GetPrompt,
+        "skills/list" => ListSkills,
+        "skills/get" => GetSkill,
         "completion/complete" => Complete,
         "ping" => Ping,
         _ => return Err(Status::unimplemented("CAPABILITY_UNAVAILABLE")),
@@ -49,6 +52,15 @@ fn operation(method: &str) -> Result<BridgeOperation, Status> {
 }
 
 fn allowed(b: &Binding, uri: &str) -> bool {
+    if let Some(path) = uri.strip_prefix("skill://")
+        && path.split('/').any(|segment| {
+            segment.is_empty()
+                || matches!(segment, "." | "..")
+                || segment.contains(['%', '?', '#', '\\'])
+        })
+    {
+        return false;
+    }
     b.resource_prefixes.is_empty()
         || b.resource_prefixes
             .iter()
@@ -56,6 +68,27 @@ fn allowed(b: &Binding, uri: &str) -> bool {
                 Some(exact) if !b.constraints.is_empty() => uri == exact,
                 _ => uri.starts_with(prefix),
             })
+}
+
+fn readable_skill(b: &Binding) -> bool {
+    // Remote resources were already readable under the original URI grant.
+    b.operations
+        .contains(&(BridgeOperation::ReadResource as i32))
+        && (b.operations.contains(&(BridgeOperation::GetSkill as i32))
+            || (b.connection_id != "artifacts" && !crate::endpoints::local(&b.connection_id)))
+}
+
+fn filter_skill(b: &Binding, skill: &mut Value) -> bool {
+    let Some(uri) = skill["uri"].as_str() else {
+        return false;
+    };
+    if skill_name_from_uri(uri).is_none() || !allowed(b, uri) {
+        return false;
+    }
+    if let Some(files) = skill.get_mut("resources").and_then(Value::as_array_mut) {
+        files.retain(|file| file["uri"].as_str().is_some_and(|uri| allowed(b, uri)));
+    }
+    true
 }
 
 #[derive(serde::Deserialize)]
@@ -162,6 +195,35 @@ fn store_access(b: &Binding, p: &Value) -> Result<(), Status> {
         _ => return Ok(()),
     };
     let id = id.as_str().ok_or_else(denied)?;
+    if name == "read_object" {
+        let key = a["key"]["key"].as_str().ok_or_else(denied)?;
+        if key.split('/').any(|s| matches!(s.trim(), "" | "." | "..")) {
+            return Err(denied());
+        }
+        return allowed(b, &catalog::object_uri(id, key))
+            .then_some(())
+            .ok_or_else(denied);
+    }
+    if name == "list_objects" {
+        let prefix = match a.get("prefix") {
+            Some(value) => value.as_str().ok_or_else(denied)?,
+            None => "",
+        };
+        if prefix
+            .rsplit('/')
+            .skip(1)
+            .any(|s| matches!(s.trim(), "" | "." | ".."))
+        {
+            return Err(denied());
+        }
+        let uri = catalog::object_uri(id, prefix);
+        return b
+            .resource_prefixes
+            .iter()
+            .any(|grant| !grant.starts_with('=') && uri.starts_with(grant))
+            .then_some(())
+            .ok_or_else(denied);
+    }
     let root = format!("artifacts://stores/{id}/");
     if allowed(b, &root) {
         return Ok(());
@@ -219,7 +281,18 @@ pub fn authorize(b: &Binding, method: &str, p: &Value) -> Result<(), Status> {
         "tools/call" if b.connection_id == "artifacts" && !b.resource_prefixes.is_empty() => {
             store_access(b, p)
         }
-        "resources/read" if !allowed(b, p["uri"].as_str().ok_or_else(invalid)?) => Err(denied()),
+        "resources/read" | "skills/get" => {
+            let uri = p["uri"].as_str().ok_or_else(invalid)?;
+            if !allowed(b, uri)
+                || (method == "resources/read" && uri.starts_with("skill://") && !readable_skill(b))
+            {
+                return Err(denied());
+            }
+            if method == "skills/get" && skill_name_from_uri(uri).is_none() {
+                return Err(invalid());
+            }
+            Ok(())
+        }
         "completion/complete"
             if p["ref"]["type"] == "ref/resource"
                 && !allowed(b, p["ref"]["uri"].as_str().ok_or_else(invalid)?) =>
@@ -241,8 +314,20 @@ pub fn authorize(b: &Binding, method: &str, p: &Value) -> Result<(), Status> {
     }
 }
 
-fn filter(b: &Binding, method: &str, v: &mut Value) {
+fn filter(b: &Binding, method: &str, v: &mut Value) -> Result<(), Status> {
     match method {
+        "skills/list" => {
+            let skills = v
+                .get_mut("skills")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(invalid)?;
+            skills.retain_mut(|skill| filter_skill(b, skill));
+        }
+        "skills/get" => {
+            if !filter_skill(b, v.get_mut("skill").ok_or_else(invalid)?) {
+                return Err(denied());
+            }
+        }
         "events/list" => {
             if let Some(events) = v["events"].as_array_mut() {
                 events.retain(|e| {
@@ -268,6 +353,8 @@ fn filter(b: &Binding, method: &str, v: &mut Value) {
             }
         }
         "server/discover" => {
+            v["effectivePermissions"] =
+                json!({"operations": b.operations, "skillResources": readable_skill(b)});
             if let Some(caps) = v["capabilities"].as_object_mut() {
                 for (key, ops) in [
                     ("tools", &[2, 3][..]),
@@ -276,15 +363,23 @@ fn filter(b: &Binding, method: &str, v: &mut Value) {
                     ("prompts", &[10, 11]),
                     ("completions", &[12]),
                     ("subscriptions", &[7]),
+                    ("skills", &[14, 15]),
                 ] {
                     if !ops.iter().any(|n| b.operations.contains(n)) {
                         caps.remove(key);
+                        if key == "skills"
+                            && let Some(extensions) =
+                                caps.get_mut("extensions").and_then(Value::as_object_mut)
+                        {
+                            extensions.remove(SKILLS_EXTENSION_ID);
+                        }
                     }
                 }
             }
         }
         _ => (),
     }
+    Ok(())
 }
 
 impl Service {
@@ -319,7 +414,16 @@ impl Service {
         let stores = id == "artifacts" && method == "tools/call" && p["name"] == "list_stores";
         let mut result = lease
             .run(async {
-                if id == "artifacts" {
+                if crate::endpoints::local(&id) {
+                    crate::endpoints::internal_call(
+                        self,
+                        &id,
+                        key.as_ref().ok_or_else(denied)?,
+                        method,
+                        p,
+                    )
+                    .await
+                } else if id == "artifacts" {
                     catalog::call(&self.0, method, p).await
                 } else {
                     remote::call(&self.1, &id, method, p, lease).await
@@ -339,7 +443,7 @@ impl Service {
                 result["content"] =
                     json!([{"type":"text","text":result["structuredContent"].to_string()}]);
             }
-            filter(&binding, method, &mut result)
+            filter(&binding, method, &mut result)?;
         }
         Ok(result)
     }
@@ -350,7 +454,13 @@ impl Service {
         p: Value,
     ) -> Result<Messages, Status> {
         let (id, b, key) = self.route(target, method, &p, true).await?;
-        let mut messages = if id == "artifacts" {
+        let mut messages = if crate::endpoints::local(&id) {
+            if method != "events/stream" {
+                return Err(invalid());
+            }
+            crate::endpoints::internal_events(self, &id, key.as_ref().ok_or_else(denied)?, p)
+                .await?
+        } else if id == "artifacts" {
             if method == "events/stream" {
                 crate::events::stream(&self.0, p).await?
             } else {
@@ -480,6 +590,167 @@ fn exact_grants_reject_other_actions_targets_and_extra_arguments() {
     let mut legacy = b;
     legacy.constraints.clear();
     assert!(!allowed(&legacy, "smarthome://entities"));
+}
+
+#[test]
+fn skill_and_prompt_operations_require_explicit_per_alias_grants() {
+    let mut version = json!({"bindings":[
+        {"alias":"legacy","connectionId":"artifacts","operations":(1..=13).collect::<Vec<_>>()},
+        {"alias":"list","connectionId":"self","operations":[1,10,14]},
+        {"alias":"get","connectionId":"self","operations":[1,6,11,15],"resourcePrefixes":["skill://tasks/"]}
+    ]});
+    let bindings = launch::bindings(&version).unwrap();
+    let [legacy, list, get] = bindings.as_slice() else {
+        panic!()
+    };
+    let skill = json!({"uri":"skill://tasks/SKILL.md"});
+    let prompt = json!({"name":"plan","arguments":{"day":"today"}});
+    for (method, params) in [
+        ("skills/list", &json!({})),
+        ("skills/get", &skill),
+        ("resources/read", &skill),
+    ] {
+        assert_eq!(
+            authorize(legacy, method, params).unwrap_err().code(),
+            tonic::Code::PermissionDenied
+        );
+    }
+    for (method, params) in [("prompts/list", json!({})), ("skills/list", json!({}))] {
+        assert!(authorize(list, method, &params).is_ok());
+        assert!(authorize(get, method, &params).is_err());
+    }
+    for (method, params) in [
+        ("prompts/get", &prompt),
+        ("skills/get", &skill),
+        ("resources/read", &skill),
+    ] {
+        assert!(authorize(get, method, params).is_ok());
+        assert!(authorize(list, method, params).is_err());
+    }
+    assert!(
+        authorize(
+            get,
+            "resources/read",
+            &json!({"uri":"skill://tasks/references/day.md"})
+        )
+        .is_ok()
+    );
+    for uri in [
+        "skill://other/SKILL.md",
+        "skill://tasks/../other/SKILL.md",
+        "skill://tasks/%2e%2e/other/SKILL.md",
+        "skill://tasks/SKILL.md?raw",
+    ] {
+        for method in ["skills/get", "resources/read"] {
+            assert!(authorize(get, method, &json!({"uri":uri})).is_err());
+        }
+    }
+    for op in [0, 16, -1] {
+        version["bindings"][0]["operations"] = json!([op]);
+        assert!(launch::bindings(&version).is_err());
+    }
+}
+
+#[test]
+fn discovery_and_skill_manifests_hide_ungranted_metadata() {
+    let mut binding = Binding {
+        operations: vec![1, 10],
+        resource_prefixes: vec!["=skill://tasks/SKILL.md".into()],
+        constraints: vec![
+            json!({"method":"tools/call","name":"lookup","arguments":{}}).to_string(),
+        ],
+        ..Default::default()
+    };
+    let info = json!({"capabilities":{"skills":{},"prompts":{},"extensions":{(SKILLS_EXTENSION_ID):{},"other":{}}},
+        "effectivePermissions":{"operations":[15]}});
+    let mut hidden = info.clone();
+    filter(&binding, "server/discover", &mut hidden).unwrap();
+    assert_eq!(
+        hidden["capabilities"],
+        json!({"prompts":{},"extensions":{"other":{}}})
+    );
+    assert_eq!(hidden["effectivePermissions"]["operations"], json!([1, 10]));
+    binding.operations = vec![1, 14, 15];
+    let mut visible = info;
+    filter(&binding, "server/discover", &mut visible).unwrap();
+    assert!(visible["capabilities"]["prompts"].is_null());
+    assert!(visible["capabilities"]["extensions"][SKILLS_EXTENSION_ID].is_object());
+    assert_eq!(visible["effectivePermissions"]["skillResources"], false);
+    let root = json!({"uri":"skill://tasks/SKILL.md"});
+    assert!(authorize(&binding, "skills/get", &root).is_ok());
+    assert!(authorize(&binding, "resources/read", &root).is_err());
+    let skill =
+        json!({"uri":root["uri"],"resources":[root,{"uri":"skill://tasks/references/private.md"}]});
+    let other = json!({"uri":"skill://other/SKILL.md"});
+    let mut page = json!({"skills":[skill,other],"nextCursor":"opaque"});
+    filter(&binding, "skills/list", &mut page).unwrap();
+    assert_eq!(
+        page,
+        json!({"skills":[{"uri":root["uri"],"resources":[root]}],"nextCursor":"opaque"})
+    );
+    let mut get = json!({"skill":skill});
+    filter(&binding, "skills/get", &mut get).unwrap();
+    assert_eq!(page["skills"][0], get["skill"]);
+    assert!(filter(&binding, "skills/get", &mut json!({"skill":other})).is_err());
+}
+
+#[test]
+fn object_reads_and_listings_require_covered_canonical_paths() {
+    let mut b = Binding {
+        connection_id: "artifacts".into(),
+        operations: vec![BridgeOperation::CallTool as i32],
+        resource_prefixes: vec!["artifacts://stores/one/objects/my%20docs/".into()],
+        ..Default::default()
+    };
+    let can = |b: &Binding, name: &str, args: &Value| {
+        authorize(b, "tools/call", &json!({"name":name,"arguments":args})).is_ok()
+    };
+    for (id, key, allowed) in [
+        ("one", "my docs/chapter #1?.txt", true),
+        ("one", "my docs/sub/a", true),
+        ("one", "my%20docs/sub/a", false),
+        ("one", "my docs/../private", false),
+        ("one", "my docs-other/file", false),
+        ("two", "my docs/sub/a", false),
+    ] {
+        let args = json!({"key":{"storeId":id,"key":key}});
+        assert_eq!(can(&b, "read_object", &args), allowed);
+        assert!(!can(&b, "put_object", &args));
+        assert!(!can(&b, "delete_object", &args));
+        assert_eq!(
+            can(&b, "list_objects", &json!({"storeId":id,"prefix":key})),
+            allowed
+        );
+    }
+    let list = json!({"storeId":"one","prefix":"my docs/"});
+    let read = json!({"key":{"storeId":"one","key":"my docs/chapter #1?.txt"}});
+    assert!(can(&b, "list_objects", &list));
+    for args in [
+        json!({"storeId":"one"}),
+        json!({"storeId":"one","prefix":""}),
+        json!({"storeId":"one","prefix":"my docs"}),
+        json!({"storeId":"one","prefix":null}),
+    ] {
+        assert!(!can(&b, "list_objects", &args));
+    }
+    b.resource_prefixes = vec!["artifacts://stores/one/objects/".into()];
+    assert!(can(&b, "list_objects", &json!({"storeId":"one"})));
+    b.constraints = vec![
+        json!({"method":"tools/call","name":"read_object","arguments":read}).to_string(),
+        json!({"method":"tools/call","name":"list_objects","arguments":list}).to_string(),
+    ];
+    b.resource_prefixes = vec![
+        "=artifacts://stores/one/".into(),
+        "=artifacts://stores/one/objects/my%20docs/".into(),
+    ];
+    assert!(!can(&b, "list_objects", &list));
+    assert!(!can(&b, "read_object", &read));
+    b.resource_prefixes
+        .push("=artifacts://stores/one/objects/my%20docs/chapter%20%231%3F.txt".into());
+    assert!(can(&b, "read_object", &read));
+    b.resource_prefixes
+        .push("artifacts://stores/one/objects/my%20docs/".into());
+    assert!(can(&b, "list_objects", &list));
 }
 
 #[test]

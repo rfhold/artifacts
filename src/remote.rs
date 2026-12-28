@@ -4,7 +4,7 @@ use crate::{bridge::Messages, oauth::Service};
 use futures::StreamExt;
 use rmcp::model::{
     ClientCapabilities, Implementation, InitializeRequestParams, ProtocolVersion,
-    SubscriptionFilter,
+    SKILLS_EXTENSION_ID, SubscriptionFilter,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -14,6 +14,41 @@ use uuid::Uuid;
 
 fn identity() -> Implementation {
     Implementation::new("artifacts", env!("CARGO_PKG_VERSION"))
+}
+
+fn client_capabilities(modern: bool) -> ClientCapabilities {
+    let mut capabilities = ClientCapabilities::default();
+    let extensions = capabilities.extensions.get_or_insert_default();
+    extensions.insert(SKILLS_EXTENSION_ID.into(), Default::default());
+    if modern {
+        extensions.insert("io.modelcontextprotocol/events".into(), Default::default());
+    }
+    capabilities
+}
+
+fn check_extension(method: &str, info: &Value) -> Result<(), Status> {
+    let caps = &info["capabilities"];
+    if matches!(method, "skills/list" | "skills/get")
+        && !caps["extensions"][SKILLS_EXTENSION_ID].is_object()
+        && !caps["skills"].is_object()
+    {
+        return Err(Status::unimplemented("CAPABILITY_UNAVAILABLE"));
+    }
+    Ok(())
+}
+
+fn check_skill_result(method: &str, uri: &str, value: &Value) -> Result<(), Status> {
+    match method {
+        "skills/get" if value["skill"]["uri"] != uri => Err(invalid()),
+        "resources/read" if uri.starts_with("skill://") => {
+            let files = value["contents"].as_array().ok_or_else(invalid)?;
+            if files.len() != 1 || files[0]["uri"] != uri {
+                return Err(invalid());
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn invalid() -> Status {
@@ -96,7 +131,7 @@ impl Peer {
             Err(status) => return Err(status),
         }
         self.version = None;
-        let init = InitializeRequestParams::new(ClientCapabilities::default(), identity())
+        let init = InitializeRequestParams::new(client_capabilities(false), identity())
             .with_protocol_version(ProtocolVersion::V_2025_11_25);
         let mut info = self.unary("initialize", json!(init)).await?;
         let version = match info["protocolVersion"].as_str() {
@@ -134,6 +169,8 @@ pub async fn call(
             | "resources/read"
             | "prompts/list"
             | "prompts/get"
+            | "skills/list"
+            | "skills/get"
             | "completion/complete"
             | "ping"
             | "events/list"
@@ -144,9 +181,15 @@ pub async fn call(
     if method == "server/discover" {
         return timed(15, peer.discover(params)).await;
     }
-    timed(15, peer.discover(json!({}))).await?;
+    let info = timed(15, peer.discover(json!({}))).await?;
+    check_extension(method, &info)?;
     lease.check().await?;
-    timed(120, peer.unary(method, params)).await
+    let uri = params["uri"].as_str().map(str::to_owned);
+    let result = timed(120, peer.unary(method, params)).await?;
+    if let Some(uri) = uri {
+        check_skill_result(method, &uri, &result)?;
+    }
+    Ok(result)
 }
 
 fn accepts(filter: &SubscriptionFilter, method: &str, params: &Value) -> bool {
@@ -250,6 +293,43 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_require_negotiation_before_dispatch() {
+        let legacy = json!({"capabilities":{"prompts":{}}});
+        let modern = json!({"capabilities":{"extensions":{(SKILLS_EXTENSION_ID):{}}}});
+        for method in ["skills/list", "skills/get"] {
+            assert_eq!(
+                check_extension(method, &legacy).unwrap_err().code(),
+                Code::Unimplemented
+            );
+            assert!(check_extension(method, &modern).is_ok());
+        }
+        assert!(check_extension("prompts/get", &legacy).is_ok());
+        assert_eq!(
+            json!(client_capabilities(false))["extensions"],
+            json!({(SKILLS_EXTENSION_ID):{}})
+        );
+    }
+
+    #[test]
+    fn remote_skill_results_must_match_the_requested_uri() {
+        let uri = "skill://tasks/SKILL.md";
+        let skill = json!({"skill":{"uri":uri}});
+        let file = json!({"contents":[{"uri":uri,"text":"Tasks"}]});
+        for (method, value) in [("skills/get", skill), ("resources/read", file)] {
+            assert!(check_skill_result(method, uri, &value).is_ok());
+            assert!(check_skill_result(method, "skill://other/SKILL.md", &value).is_err());
+        }
+        assert!(
+            check_skill_result(
+                "resources/read",
+                uri,
+                &json!({"contents":[{"uri":uri},{"uri":"skill://other/SKILL.md"}]})
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn tool_failures_are_results_and_protocol_errors_are_redacted() {

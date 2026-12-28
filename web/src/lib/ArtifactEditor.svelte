@@ -4,8 +4,9 @@
   import { Button, FileEditor, TextField } from './ui'
   import ItemTree from './stores/ItemTree.svelte'
   import ItemEditor from './stores/ItemEditor.svelte'
-  import type { Item } from './stores/storage'
+  import { readFile, type Item } from './stores/storage'
   import { initialVersion, parseRequirements, persist, type Artifact, type Version } from './artifacts'
+  import { addServer, canAddServer, endpointUrl, manifestPath, privateSource, reviewManifest, sourceGroups } from './endpoints'
   import type { Shell } from '../gen/artifacts/v1/artifact_pb'
   import type { Origin } from '../gen/artifacts/v1/build_pb'
   import { listOrigins, artifacts as client } from './persistence'
@@ -15,8 +16,9 @@
   import Bindings from './Bindings.svelte'
   import Sharing from './Sharing.svelte'
 
-  let { artifact, artifacts, shells, updated, navigate, dirty = $bindable() }: {
+  let { artifact, userId, artifacts, shells, updated, navigate, dirty = $bindable() }: {
     artifact?: Artifact
+    userId: string
     artifacts: Artifact[]
     shells: Shell[]
     updated: (rows: Artifact[]) => void
@@ -29,7 +31,9 @@
   let configText = $state(untrack(() => JSON.stringify(version?.config ?? {}, null, 2)))
   let shellId = $state(untrack(() => version?.shellId ?? shells[0].id))
   let shell = $derived(shells.find(s => s.id === shellId))
-  let compatible = $derived(version?.files.filter(f => shell?.entryExtensions.some(ext => f.path.endsWith(ext))) ?? [])
+  let { manifest, appFiles, serverFiles } = $derived(sourceGroups(version?.files))
+  let endpoint = $derived(manifest && review(manifest.data))
+  let compatible = $derived(shellId === 'mcp-v1' ? (manifest ? [manifest] : []) : appFiles.filter(f => shell?.entryExtensions.some(ext => f.path.endsWith(ext))))
   let path = $state(untrack(() => version?.entry))
   let settings = $state(untrack(() => !number))
   let busy = $state(false)
@@ -57,6 +61,16 @@
   function changed() {
     dirty = true
     versionChanged = true
+  }
+
+  async function review(data: Item['data']) {
+    try {
+      if (typeof data === 'string') return reviewManifest(data)
+      const file = data instanceof Blob ? data : await readFile(data)
+      return reviewManifest(await file.text())
+    } catch {
+      throw Error('Could not review artifact.json. Check the file before promotion.')
+    }
   }
 
   function select(n: number, file?: string, configure = false) {
@@ -103,9 +117,17 @@
     void write({ ...artifact, versions, originId: originId || undefined }, file)
   }
 
+  function createServer() {
+    if (!version || dirty || busy || !canAddServer(version)) return
+    if (!confirm('Save a new version with artifact.json and server/hello.js? The template allows internal calls only.')) return
+    append(addServer(version), manifestPath)
+  }
+
   function edit(item?: Item) {
     if (!version) return
-    if (!item && !confirm(`Delete ${path} in a new version?`)) return
+    if (path === manifestPath && item?.path !== path) {
+      if (!confirm('Remove the MCP endpoint in a new version? Without artifact.json, the browser build can include server/ and skills/ files.')) return
+    } else if (!item && !confirm(`Delete ${path} in a new version?`)) return
     const files = version.files.filter(f => f.path !== path)
     if (item) files.push(item)
     const entry = version.entry === path ? item?.path : version.entry
@@ -121,6 +143,10 @@
         return
       }
       exports[name] = item.path
+    }
+    if (files.some(f => f.path === manifestPath) && ((version.shellId !== 'mcp-v1' && privateSource(entry)) || Object.values(exports).some(privateSource))) {
+      error = 'Choose a different browser entry or export in Settings before you make this source private.'
+      return
     }
     append({ ...version, files, entry, exports }, item?.path ?? entry)
   }
@@ -193,6 +219,10 @@
       error = shell ? `Entry must end in ${shell.entryExtensions.join(' or ')}.` : 'Choose a shell.'
       return
     }
+    if (manifest && ((shellId !== 'mcp-v1' && privateSource(fields.entry)) || targets.some(privateSource))) {
+      error = 'Private server files cannot serve as browser entries or exports.'
+      return
+    }
     if (fields.entry.split('/').some(p => !p.trim() || p === '.' || p === '..')) {
       error = 'Enter a relative entry path without empty, . or .. segments.'
       return
@@ -231,8 +261,23 @@
     {#if origin}
       <Button label="Launch" variant="secondary" disabled={busy || dirty} onclick={() => navigate(`/launch/${artifact!.id}?version=${number}`)} />
     {/if}
-    <Builds {artifact} version={number} {origin} disabled={busy || dirty} {updated} />
+    <Builds {artifact} {userId} {endpoint} version={number} {origin} disabled={busy || dirty} {updated} />
   </div>
+  {#if endpoint}
+    <div class="endpoint">
+      <strong>MCP endpoint</strong>
+      <code>{endpointUrl(artifact.id)}</code>
+      {#await endpoint then review}
+        <p><strong>v{number} · {review.external ? 'External access requested' : 'Internal only'}</strong>
+          {review.summary}</p>
+      {:catch reason}
+        <p role="alert">{reason.message}</p>
+      {/await}
+      <p>Only the active promoted version serves calls. Only the owner can publish externally.
+        External access requires <code>"external": true</code> in <code>artifact.json</code> and endpoint OAuth consent.
+        Server changes can require fresh consent.</p>
+    </div>
+  {/if}
   {#if number !== artifact.versions.length}
     <p>Editing v{number}. Saving creates v{artifact.versions.length + 1} from this snapshot.</p>
   {/if}
@@ -318,8 +363,8 @@
         <small>Public JSON for this version. Import it from <code>shell:config</code>. Keep secrets out of this file.</small>
         <FileEditor path="config.json" label="Configuration" bind:value={configText} onchange={changed} />
       </details>
-      <Bindings {version} {changed} />
-      <Modules artifacts={available} {version} {changed} />
+      <Bindings {version} artifacts={artifacts.filter(a => a.id !== artifact?.id)} {changed} />
+      <Modules artifacts={available} {version} {appFiles} {changed} />
       <footer>
         {#if artifact}
           <Button variant="danger" label="Delete artifact" disabled={busy}
@@ -336,7 +381,20 @@
     <div class="workspace">
       <aside>
         <Button label="New file" icon={Plus} variant="secondary" onclick={() => select(number)} />
-        <ItemTree objects items={version.files} selected={path} select={item => select(number, item.path)} />
+        {#if canAddServer(version)}
+          <Button label="Add server" variant="secondary" disabled={busy || dirty} onclick={createServer} />
+        {:else if !manifest}
+          <small>Without artifact.json, the browser build can include server/ and skills/ files. Declare these files in a manifest or move them before you add the template.</small>
+        {/if}
+        {#if appFiles.length}
+          {#if serverFiles.length}<strong>Browser files</strong>{/if}
+          <ItemTree objects items={appFiles} selected={path} select={item => select(number, item.path)} />
+        {/if}
+        {#if serverFiles.length}
+          <strong>Private server source</strong>
+          <small>The browser bundle excludes these files. Editors can read them. Keep secrets out of source.</small>
+          <ItemTree objects items={serverFiles} selected={path} select={item => select(number, item.path)} />
+        {/if}
         <small>{shells.find(s => s.id === version.shellId)?.displayName ?? version.shellId} · Entry: {version.entry}</small>
       </aside>
       {#key path}
@@ -349,6 +407,9 @@
 
 <style>
   .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 18px; border-bottom: 1px solid var(--border) }
+  .endpoint { padding: 14px 18px; background: var(--plate); overflow-wrap: anywhere }
+  .endpoint > code { margin-left: 8px; user-select: all }
+  .endpoint p { padding: 4px 0 0 }
   span, small { color: var(--muted); overflow-wrap: anywhere }
   span { margin-right: auto; color: var(--system) }
   select { max-width: 100%; background: var(--plate); color: var(--ink); padding: 9px; border: 1px solid var(--line); border-radius: var(--radius) }

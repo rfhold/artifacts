@@ -1,0 +1,52 @@
+{
+  "abi": 1,
+  "external": false,
+  "stores": {
+    "posts": {
+      "alias": "artifacts",
+      "collection": "posts",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "operations": ["find"]
+    }
+  },
+  "tools": [
+    {
+      "name": "search_posts",
+      "description": "Search published titles and bodies. Follow nextCursor even after an empty page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "maxLength": 256 },
+          "cursor": { "type": "string", "maxLength": 4096 }
+        },
+        "additionalProperties": false
+      },
+      "handler": "server/posts.js"
+    },
+    {
+      "name": "read_post",
+      "description": "Read a published post by exact ID. Start at its search page cursor or follow nextCursor until empty.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "cursor": { "type": "string", "maxLength": 4096 }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "handler": "server/posts.js"
+    }
+  ],
+  "resources": [
+    { "name": "posts", "uri": "blog://posts", "handler": "server/posts.js" },
+    { "name": "post", "uri": "blog://posts/{id}", "handler": "server/posts.js" }
+  ],
+  "skills": [
+    {
+      "name": "read-blog",
+      "description": "Use for Blog article searches, summaries and links to published posts.",
+      "path": "skills/read-blog/SKILL.md"
+    }
+  ]
+}

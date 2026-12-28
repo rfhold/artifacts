@@ -30,7 +30,11 @@ impl Item {
     }
 
     pub(super) fn fields(&self) -> Result<Value> {
-        serde_json::from_str(required(self.data.as_str())?).map_err(invalid)
+        let fields = required(self.data.as_str())?;
+        if guest::active() && fields.len() > guest::IPC {
+            return Err(guest::oversized());
+        }
+        serde_json::from_str(fields).map_err(invalid)
     }
 }
 
@@ -102,25 +106,30 @@ impl Body {
         }
         let prefix = format!("{}/", table.name);
         let mut rows = Vec::new();
+        let guest = guest::active();
         for item in self
             .items
             .iter()
             .filter(|i| i.path.starts_with(&prefix) && self.allows(i, "read"))
         {
-            let fields = item.fields()?;
+            if guest && filters.is_empty() && req.sort_field.is_none() {
+                rows.push((item, Value::Null));
+                continue;
+            }
+            let mut fields = item.fields()?;
             if filters
                 .iter()
                 .all(|(k, op, v)| fields.get(k).is_some_and(|field| matches(field, *op, v)))
             {
-                rows.push((item, fields));
+                let sort = req.sort_field.as_ref().map_or(Value::Null, |key| {
+                    fields.get_mut(key).map(Value::take).unwrap_or_default()
+                });
+                rows.push((item, sort));
             }
         }
         rows.sort_by(|(a, x), (b, y)| {
             let ids = a.path.cmp(&b.path);
-            let order = req
-                .sort_field
-                .as_ref()
-                .map_or(ids, |key| compare(&x[key], &y[key]));
+            let order = req.sort_field.as_ref().map_or(ids, |_| compare(x, y));
             (if req.descending {
                 order.reverse()
             } else {
@@ -129,6 +138,13 @@ impl Body {
             .then(ids)
         });
         let (rows, next_cursor) = page(rows, &req.cursor, req.limit, |r| &r.0.path)?;
+        if guest {
+            let mut budget = guest::Budget::reply();
+            budget.page(rows.len(), &next_cursor)?;
+            for (item, _) in &rows {
+                budget.record(item)?;
+            }
+        }
         let records = rows
             .into_iter()
             .map(|(i, _)| i.record())
@@ -195,6 +211,7 @@ impl Body {
         }
         let schema = self.relational()?;
         let mut written = Vec::new();
+        let mut budget = guest::active().then(guest::Budget::reply);
         let mut touched = std::collections::HashSet::new();
         for mutation in mutations {
             match required(mutation.action)? {
@@ -209,6 +226,9 @@ impl Body {
                     let mut item = Item::new(path.clone(), Value::String(put.fields_json));
                     self.policy.prepare(&mut item, prior)?;
                     let index = self.check(&path, put.expected_revision.as_deref())?;
+                    if let Some(budget) = &mut budget {
+                        budget.record(&item)?;
+                    }
                     written.push(item.record()?);
                     self.replace(index, item);
                 }

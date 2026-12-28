@@ -7,7 +7,7 @@
   import { FileEditor } from 'shell:editor'
   import { createFeedback } from 'artifact:feedback'
   import { createComments } from 'artifact:comments'
-  import { encode, imageType, preview, resolve, route, tree, valid } from './files.js'
+  import { changes, destination as resolveLink, encode, imageType, preview, referringPages, resolve, route, tree, valid } from './files.js'
   import './docs.css'
 
   const { title = 'Docs', storeId, editable = true } = config
@@ -20,6 +20,18 @@
   const { signal } = abort
   const drafts = new SvelteMap()
   const collapsed = new SvelteSet()
+  const pages = new SvelteMap()
+  const positions = new Map()
+  let tabs = $state.raw([])
+  let recent = $state.raw([])
+  let palette, commandInput
+  let command = $state('')
+  let choice = $state(0)
+  let focus = $state(false)
+  let collapsedNav = $state(false)
+  let split = $state(false)
+  let reading = $state(false)
+  let showOutline = $state(true)
   let location = $state(navigation.current())
   let target = $derived(resolve(home, location, home))
   let path = $derived(target?.path ?? '')
@@ -29,13 +41,21 @@
   let mobile = $state(false)
   let files = $state.raw(new Map())
   let paths = $derived([...new Set([...files.keys(), ...drafts.keys()])].sort((a, b) => a.localeCompare(b)))
-  let listing = $derived(tree(paths, query))
+  function matches(name, search) {
+    return `${name} ${pages.get(name)?.title ?? ''}`.toLowerCase().includes(search.trim().toLowerCase())
+  }
+  let listing = $derived(tree(paths.filter(name => matches(name, query)), ''))
   let revision = $derived(files.get(path)?.revision)
   let draft = $derived(drafts.get(path))
   let conflict = $derived(draft && draft.revision !== revision)
+  let editing = $derived(!!draft)
   let dirty = $derived([...drafts.values()].some(d => d.original !== d.text))
   $effect(() => navigation.setDirty(dirty))
-  let loaded = $state.raw()
+  let response = $state.raw()
+  let loaded = $derived(response?.name === path && response.rev === revision ? response : undefined)
+  let outline = $derived(!draft && loaded && pages.get(path)?.headings)
+  let backlinks = $derived(referringPages(pages, path, home, files))
+  let difference = $derived(conflict && loaded?.text !== undefined && changes(loaded.text, draft.text))
   let ready = $state(false)
   let live = $state(false)
   let syncing = $state(false)
@@ -54,6 +74,68 @@
 
   const key = path => ({ storeId, key: prefix + path })
 
+  let commands = $derived.by(() => {
+    const actions = [
+      [focus ? 'Exit focus' : 'Focus document', () => { focus = !focus }],
+      ['Refresh files', () => { retry++; refresh() }],
+      ['Open comments', openComments]
+    ]
+    if (editable && ready && !busy) {
+      actions.push(['New file', () => ask('New file')])
+      if (draft) {
+        actions.push(['Read draft', () => reading = true], ['Split preview', () => { split = true; reading = false }])
+        if (!conflict) actions.push(['Save file', () => run('Save')])
+      } else if (loaded?.text !== undefined) actions.push(['Edit file', edit])
+    }
+    return [
+      ...actions.filter(([label]) => label.toLowerCase().includes(command.trim().toLowerCase())),
+      ...paths.filter(name => matches(name, command)).map(name => [name, () => go(route(name))])
+    ]
+  })
+
+  function openPalette() {
+    command = ''
+    choice = 0
+    mobile = false
+    palette.showModal()
+    commandInput.focus()
+  }
+
+  function choose(index) {
+    const action = commands[index]
+    if (!action) return
+    palette.close()
+    action[1]()
+  }
+
+  function trackTabs(name, rev) {
+    if (!name || (!rev && !drafts.has(name))) return
+    if (!tabs.includes(name)) tabs = [...tabs, name]
+    recent = [name, ...recent.filter(p => p !== name)].slice(0, 6)
+  }
+
+  function closeTab(name) {
+    if (drafts.has(name)) return
+    const remaining = tabs.filter(p => p !== name)
+    if (name === path) go(route(remaining.at(-1) ?? home))
+    tabs = remaining
+  }
+
+  function prune(next) {
+    for (const [name, buffer] of drafts) {
+      if (buffer.text === buffer.original && buffer.revision !== next.get(name)?.revision) drafts.delete(name)
+    }
+    const keep = name => next.has(name) || drafts.has(name)
+    tabs = tabs.filter(keep)
+    recent = recent.filter(name => next.has(name))
+    for (const [name, page] of pages) {
+      if (next.get(name)?.revision !== page.revision) pages.delete(name)
+    }
+    for (const name of positions.keys()) if (!keep(name)) positions.delete(name)
+    const revisions = new Set([...next.values()].map(obj => obj.revision))
+    images = new Map([...images].filter(([id]) => revisions.has(id)))
+  }
+
   function openComments() {
     const directory = path.slice(0, path.lastIndexOf('/') + 1)
     if (commentScope === 'document') comments.openPanel({ resourceId: path })
@@ -61,13 +143,18 @@
     else comments.openPanel()
   }
 
-  function discuss(node, name) {
+  function discuss(node, { name, rev }) {
     const markdown = node.querySelector('.markdown')
     if (!markdown) return
     let attachment
     function attach() {
       if (!markdown.childElementCount) return
       observer.disconnect()
+      const headings = [...markdown.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(h => ({
+        level: Number(h.localName[1]), title: h.textContent, id: h.id
+      }))
+      const links = [...markdown.querySelectorAll('a[href]')].map(a => a.getAttribute('href'))
+      if (files.get(name)?.revision === rev) pages.set(name, { title: headings[0]?.title, headings, links, revision: rev })
       const counts = new Map()
       let section = ''
       for (const block of markdown.querySelectorAll(':scope > :is(h1,h2,h3,h4,h5,h6,p,pre,blockquote,table), :scope > :is(ul,ol) > li')) {
@@ -115,10 +202,17 @@
         cursor = page.nextCursor
       } while (cursor)
       files = next
+      prune(next)
+      trackTabs(path, revision)
       ready = true
       syncError = ''
     } catch (e) {
-      if (id === generation && !signal.aborted) syncError = String(e)
+      if (id === generation && !signal.aborted) {
+        files = new Map()
+        prune(files)
+        ready = false
+        syncError = String(e)
+      }
     } finally {
       if (id === generation) syncing = false
     }
@@ -144,10 +238,14 @@
 
   function select(next) {
     if (location !== next) {
-      if (draft && draft.text === draft.original) drafts.delete(path)
+      if (article) positions.set(path, article.scrollTop)
       dialog.close()
       error = ''
+      const previous = path
       location = next
+      if (previous !== path) reading = false
+      trackTabs(path, revision)
+      requestAnimationFrame(() => document.querySelector('.docs .tabs [aria-current]')?.scrollIntoView({ block:'nearest', inline:'nearest' }))
     }
     mobile = false
     for (let i = 1; i < parts.length; i++) collapsed.delete(parts.slice(0, i).join('/') + '/')
@@ -159,13 +257,12 @@
   }
 
   function link(href) {
-    const dest = resolve(path, href, home)
+    const dest = resolveLink(path, href, home, files)
     if (!dest) {
       error = 'This link points outside the documentation.'
       return
     }
-    const name = [dest.path, dest.path + '.md', dest.path + '/README.md'].find(p => files.has(p)) ?? dest.path
-    go(route(name) + dest.fragment)
+    go(route(dest.path) + dest.fragment)
   }
 
   onMount(() => {
@@ -187,24 +284,35 @@
     document.title = `${parts.at(-1)} · ${title}`
     const name = path
     const rev = revision
-    const editing = !!draft
     void retry
-    loaded = undefined
-    if (!rev || editing) return
+    response = undefined
+    if (!rev || (editing && !conflict)) return
     let active = true
     call('read_object', { key: key(name), revision: rev }).then(({ object, data }) => {
-      if (active) loaded = { ...preview(name, object, data), ...object }
+      if (active && object.revision === rev) response = { ...preview(name, object, data), ...object, name, rev }
     }).catch(e => {
-      if (active) loaded = { error: String(e) }
+      if (active) {
+        pages.delete(name)
+        response = { error: String(e), name, rev }
+      }
     })
     return () => active = false
   })
 
   $effect(() => {
     const hash = target?.fragment
-    if (!loaded || hash?.startsWith('#comment=')) return
-    article.scrollTop = 0
-    if (!hash) return
+    if ((!loaded && !editing) || hash?.startsWith('#comment=')) return
+    const name = path
+    if (!hash || editing) {
+      const top = positions.get(name) ?? 0
+      article.scrollTop = top
+      const observer = new ResizeObserver(() => {
+        if (article.scrollTop < top) article.scrollTop = top
+        if (article.scrollTop >= top) observer.disconnect()
+      })
+      if (top) observer.observe(article.firstElementChild)
+      return () => observer.disconnect()
+    }
     let id
     try { id = decodeURIComponent(hash.slice(1)) } catch { return }
     const observer = new MutationObserver(scroll)
@@ -249,6 +357,7 @@
   })
 
   function edit() {
+    reading = false
     drafts.set(path, { ...loaded, original: loaded.text })
   }
 
@@ -264,7 +373,7 @@
   }
 
   async function run(label) {
-    if (busy || !editable) return
+    if (busy || !editable || (label === 'Save' && (!draft || conflict))) return
     const name = path
     const value = draft
     const dest = destination.trim()
@@ -278,7 +387,9 @@
         await call('delete_object', source)
         if (path === name) go('/')
       } else if (label === 'Save') {
-        await call('put_object', { ...source, contentType: value.contentType, data: encode(new TextEncoder().encode(value.text)) })
+        if (value.text !== value.original) {
+          await call('put_object', { ...source, contentType: value.contentType, data: encode(new TextEncoder().encode(value.text)) })
+        }
         drafts.delete(name)
       } else {
         if (!valid(dest)) throw Error('Enter a relative file path without empty, . or .. segments.')
@@ -310,14 +421,34 @@
   }
 
   function shortcuts(event) {
+    if (event.defaultPrevented || event.composedPath().some(node => node instanceof ShadowRoot)) return
+    if (palette.open) {
+      if (event.target !== commandInput) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        choose(choice)
+      } else if (commands.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault()
+        choice = (choice + (event.key === 'ArrowDown' ? 1 : -1) + commands.length) % commands.length
+        requestAnimationFrame(() => palette.querySelector('[aria-current]')?.scrollIntoView({ block:'nearest' }))
+      }
+      return
+    }
     if (dialog.open) return
-    if (event.key === 'Escape') mobile = false
+    if (event.key === 'Escape') {
+      if (mobile) mobile = false
+      else focus = false
+    }
     if (!(event.ctrlKey || event.metaKey)) return
     if (event.key === 's' && draft) {
       event.preventDefault()
       if (!conflict) run('Save')
+    } else if (event.key.toLowerCase() === 'p') {
+      event.preventDefault()
+      openPalette()
     } else if (event.key === 'k') {
       event.preventDefault()
+      focus = collapsedNav = false
       mobile = true
       requestAnimationFrame(() => search.focus())
     }
@@ -358,7 +489,7 @@
   {/each}
 {/snippet}
 
-<div class="docs" class:mobile>
+<div class="docs" class:mobile class:focus class:collapsedNav>
   {#if mobile}<button class="shade" aria-label="Close navigation" onclick={() => mobile = false}></button>{/if}
   <aside>
     <a class="brand" href={navigation.href('/')} onclick={event => { event.preventDefault(); go('/') }}>
@@ -370,6 +501,14 @@
       <input type="search" placeholder="Search files" aria-label="Search files" bind:this={search} bind:value={query}/>
       {#if !query}<kbd>Ctrl K</kbd>{/if}
     </label>
+    {#if recent.length && !query}
+      <div class="section">Recent</div>
+      <div class="recent">
+        {#each recent as name}
+          <button title={name} onclick={() => go(route(name))}>{name.split('/').at(-1)}</button>
+        {/each}
+      </div>
+    {/if}
     <div class="section">Files <span>{paths.length}</span></div>
     <nav aria-label="Files">
       {@render branch(listing)}
@@ -393,17 +532,25 @@
   </aside>
   <main>
     <header>
-      <button class="menu" aria-label="Open navigation" onclick={() => mobile = true}>
+      <button class="menu" aria-label="Toggle navigation" onclick={() => {
+        if (window.matchMedia('(max-width: 760px)').matches) {
+          mobile = !mobile
+          if (mobile) requestAnimationFrame(() => search.focus())
+        } else collapsedNav = !collapsedNav
+        focus = false
+      }}>
         <svg width="18" height="18" viewBox="0 0 18 18"><path d="M1 4h16M1 9h16M1 14h16"/></svg>
       </button>
       <div class="crumbs">
         {#each parts as part, i}
           {#if i < parts.length - 1}
-            <button onclick={() => { query = parts.slice(0, i + 1).join('/') + '/'; mobile = true }}>{part}</button>
+            <button onclick={() => { query = parts.slice(0, i + 1).join('/') + '/'; focus = collapsedNav = false; mobile = true }}>{part}</button>
             <span>/</span>
           {:else}<strong>{part}</strong>{/if}
         {/each}
       </div>
+      <button aria-keyshortcuts="Control+p Meta+p" onclick={openPalette}>Commands</button>
+      <button aria-pressed={focus} onclick={() => focus = !focus}>{focus ? 'Exit focus' : 'Focus'}</button>
       <div class="discussion">
         <button onclick={() => feedback.open()}>Feedback</button>
         <button onclick={openComments}>Comments</button>
@@ -416,7 +563,7 @@
       {#if editable && draft}
         <small>{draft.text === draft.original ? 'Editing' : 'Unsaved'}</small>
         <button disabled={busy} onclick={() => draft.text === draft.original ? drafts.delete(path) : ask('Discard')}>Cancel</button>
-        <button class="primary" disabled={busy} onclick={() => conflict ? ask('Save copy') : run('Save')}>
+        <button class="primary" disabled={busy || !ready} onclick={() => conflict ? ask('Save copy') : run('Save')}>
           {conflict ? 'Save copy' : 'Save'}
         </button>
       {:else if editable && loaded?.revision}
@@ -425,20 +572,67 @@
         {#if loaded.text !== undefined}<button class="primary" disabled={busy} onclick={edit}>Edit</button>{/if}
       {/if}
     </header>
-    {#if syncError || error}<div role="alert">{syncError || error}</div>{/if}
+    {#if tabs.length}
+      <div class="tabs" role="navigation" aria-label="Open files">
+        {#each tabs as name (name)}
+          {@const buffer = drafts.get(name)}
+          <div>
+            <button title={name} aria-current={name === path ? 'page' : undefined} onclick={() => go(route(name))}>
+              {name}{buffer && buffer.original !== buffer.text ? ' · Unsaved' : ''}
+            </button>
+            {#if !buffer && (tabs.length > 1 || name !== home)}
+              <button aria-label={`Close ${name}`} onclick={() => closeTab(name)}>×</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+    <div class="modes">
+      {#if editing}
+        <button aria-pressed={!reading && !split} onclick={() => { reading = split = false }}>Write</button>
+        <button aria-pressed={reading} onclick={() => reading = true}>Read</button>
+        <button aria-pressed={!reading && split} onclick={() => { split = true; reading = false }}>Split preview</button>
+      {:else if outline?.length || backlinks.length}
+        <button aria-expanded={showOutline} onclick={() => showOutline = !showOutline}>Outline &amp; links</button>
+      {/if}
+      {#if draft || loaded?.revision}
+        <small>{draft && draft.original !== draft.text ? 'Unsaved · ' : ''}Revision {(draft ?? loaded).revision.slice(0,8)}</small>
+      {/if}
+    </div>
+    {#if syncError || error}<div role="alert" data-feedback-private>{syncError || error}</div>{/if}
     {#if conflict}
-      <div role="alert">This file was {revision ? 'changed' : 'deleted'} elsewhere. Save a copy of your draft or cancel to see the latest version.</div>
+      <div role="alert">The saved file {revision ? 'changed' : 'is unavailable'}. {ready ? 'Save a copy to keep your draft.' : 'Your draft is still here. Refresh to retry.'}</div>
     {/if}
     <article bind:this={article}>
-      <div class="page">
-        {#if draft}
-          {#key path}
-            <div inert={busy} data-feedback-private>
-              <FileEditor {path} label={parts.at(-1)} value={draft.text} readonly={false}
-                onchange={text => drafts.set(path, { ...draft, text })} onlink={link} {resolveImage}/>
+      <div class="page" class:wide={draft && split && !reading}>
+        {#if conflict && revision}
+          <details open data-feedback-private class="compare">
+            <summary>Compare with revision {revision.slice(0, 8)}</summary>
+            {#if difference}
+              {#if loaded.text === draft.text}<p>Contents match.</p>
+              {:else}
+                <p>Changed section from line {difference.line}</p>
+                <strong>Saved</strong><pre>{difference.before}</pre>
+                <strong>Draft</strong><pre>{difference.after}</pre>
+              {/if}
+            {:else}<p>{loaded?.error || (loaded ? 'No text preview.' : 'Loading…')}</p>{/if}
+          </details>
+        {/if}
+        {#each drafts as [name, buffer] (name)}
+          <div hidden={path !== name} class:split={split && !reading} data-feedback-private>
+            <div hidden={reading} inert={busy || path !== name}>
+              <FileEditor path={name} label={name.split('/').at(-1)} value={buffer.text} readonly={false}
+                onchange={text => drafts.set(name, { ...buffer, text })} onlink={link} resolveImage={path === name ? resolveImage : () => ''}/>
             </div>
-          {/key}
-        {:else if !ready || (revision && !loaded)}
+            {#if path === name && (split || reading)}
+              <div class="preview">
+                <FileEditor {path} value={buffer.text} readonly onlink={link} {resolveImage}/>
+              </div>
+            {/if}
+          </div>
+        {/each}
+        {#if !editing}
+        {#if !ready || (revision && !loaded)}
           <p>{syncError ? 'Unable to load files.' : 'Loading…'}</p>
         {:else if !revision}
           <h1>{paths.length ? 'Page not found' : title}</h1>
@@ -451,7 +645,7 @@
             {#if loaded.image}
               <img src={loaded.image} alt={parts.at(-1)}/>
             {:else if loaded.text !== undefined}
-              <div use:discuss={path}>
+              <div use:discuss={{ name: path, rev: loaded.revision }}>
                 <FileEditor {path} value={loaded.text} readonly onlink={link} {resolveImage}/>
               </div>
             {:else}
@@ -463,9 +657,35 @@
             </div>
           {/key}
         {/if}
+        {/if}
       </div>
+      {#if !editing && !focus && showOutline && (outline?.length || backlinks.length)}
+        <nav class="context" aria-label="Document context">
+          {#if outline?.length}
+            <div class="section">On this page</div>
+            {#each outline as item}
+              <button style:padding-left={`${item.level * 8}px`} onclick={() => go(route(path) + '#' + encodeURIComponent(item.id))}>{item.title}</button>
+            {/each}
+          {/if}
+          <div class="section">Links from visited pages</div>
+          {#each backlinks as name}
+            <button onclick={() => go(route(name))}>{pages.get(name)?.title || name}<small>{name}</small></button>
+          {:else}<small>None yet</small>{/each}
+        </nav>
+      {/if}
     </article>
   </main>
+
+  <dialog class="palette" aria-label="Commands and files" bind:this={palette} data-feedback-private>
+    <label>Commands and files<input bind:this={commandInput} bind:value={command} oninput={() => choice = 0} placeholder="Find a command, title or path" /></label>
+    <small>Arrow keys to select · Enter to open · Esc to close</small>
+    <div>
+      {#each commands as [label], index}
+        <button aria-current={index === choice ? 'true' : undefined} onclick={() => choose(index)}>{label}</button>
+      {:else}<p>No results.</p>{/each}
+    </div>
+    <button onclick={() => palette.close()}>Close</button>
+  </dialog>
 
   <dialog data-feedback-private bind:this={dialog} aria-labelledby="action" oncancel={event => { if (busy) event.preventDefault() }}>
     <form onsubmit={event => { event.preventDefault(); run(action) }}>

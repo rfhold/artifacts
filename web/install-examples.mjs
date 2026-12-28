@@ -45,6 +45,9 @@ const builds = createClient(BuildService, transport)
 const artifacts = createClient(ArtifactService, transport)
 const storage = createClient(StorageService, transport)
 const stores = createClient(StoreService, transport)
+if (!(await artifacts.listShells({})).shells.some(s => s.id === 'mcp-v1')) {
+  throw Error('Todo requires ARTIFACTS_ENDPOINTS=1 and the runtime sidecars on both services. Use the current Compose stack.')
+}
 const { origins } = await builds.listOrigins({})
 const storeList = []
 let cursor = ''
@@ -102,6 +105,7 @@ const purposes = {
 }
 function accessFor(slug, imports) {
   const access = { purposes: { artifacts: purposes[slug] }, publicAccess: [] }
+  if (slug === 'todo') access.purposes.todo = 'Use the task server for revision-checked changes to your Todo list.'
   if (imports?.comments) {
     access.purposes['dep.comments.conversations'] = 'Read and start comment threads on this page, reply and manage their resolution.'
   }
@@ -236,17 +240,37 @@ for (const [slug, title, shellId, collection, fields] of examples) {
     binding.operations = [BridgeOperation.DISCOVER, BridgeOperation.LIST_TOOLS, BridgeOperation.CALL_TOOL, BridgeOperation.LISTEN]
     binding.tools = ['list_stores', 'find_records', 'write_batch']
     binding.resourcePrefixes = [`artifacts://stores/${store.id}/`]
-    if (slug === 'todo') binding.operations.push(BridgeOperation.LIST_EVENTS, BridgeOperation.STREAM_EVENTS)
+    if (slug === 'todo') {
+      binding.operations.push(BridgeOperation.LIST_EVENTS, BridgeOperation.STREAM_EVENTS)
+      binding.tools.push('get_record')
+      config.storeId = store.id
+      const manifest = JSON.parse(await readFile(new URL('artifact.json', root), 'utf8'))
+      manifest.stores.tasks.id = store.id
+      const upload = async (path, data) => {
+        const { sha256 } = await storage.putBlob({ data })
+        files.push({ path, data: { sha256, type: 'text/plain' } })
+      }
+      await upload('artifact.json', Buffer.from(JSON.stringify(manifest)))
+      for (const dir of ['server/', 'skills/']) {
+        for (const file of await readdir(new URL(dir, root), { recursive: true, withFileTypes: true })) {
+          if (!file.isFile()) continue
+          const path = relative(fileURLToPath(root), join(file.parentPath, file.name))
+          await upload(path, await readFile(new URL(path, root)))
+        }
+      }
+    }
   }
   const origin = existing ?? (await builds.saveOrigin({ origin: url })).origin
   const id = previous?.id ?? crypto.randomUUID()
   const entry = shellId === 'solid-v0' ? 'src/App.tsx' : 'src/App.svelte'
   const version = { title, shellId, entry, files, saved: Date.now(), bindings: [binding], config }
+  if (slug === 'todo') version.bindings.push({ alias: 'todo', connectionId: 'self',
+    operations: [BridgeOperation.CALL_TOOL], tools: ['create_task', 'list_tasks', 'get_task', 'update_task', 'complete_task', 'delete_task'] })
   if (library) {
     version.requirements = requirements
     version.exports = { '.': 'src/index.js' }
     pins[slug] = { artifactId: id, version: 1, requirements, bindings: config.stores }
-  } else if (slug !== 'inspector') version.imports = pins
+  } else version.imports = slug === 'inspector' ? { feedback: pins.feedback } : pins
   version.access = accessFor(slug, version.imports)
   if (slug === 'todo') version.pwa = { enabled: true, name: title, themeColor: '#162235', display: 'standalone' }
   body.versions.push(version)

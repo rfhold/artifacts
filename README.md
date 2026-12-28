@@ -154,7 +154,14 @@ Public apps show a dismissible sign-in reminder. Sign-in and access review
 return to the current app route. On the consent page, check each action,
 destination and purpose. Use **Connect** for any required MCP account you
 haven’t authorized. After each server returns, review the remaining requests
-and choose **Allow** or **Deny**. Connecting a server does not approve the app.
+and choose **Allow for current permissions** or **Deny**. Connecting a server does not approve the app.
+For an active release built by the app owner, **Trust future versions** lets
+you permanently approve changes from that owner for this app. This includes
+new permissions and actions on connected accounts. Changes to connection
+destinations require review. Existing decisions stay
+unchanged. Account access, device permissions and background rules still
+apply. At `/consent`, choose **Allow for current permissions** to stop
+trusting future changes, or **Revoke access** to disconnect the app.
 After approval, the shell hides **Review access**. The approval time remains
 available in UTC on the app’s consent page. If the app
 needs another review, the shell shows a reminder. An open app stays on its
@@ -373,6 +380,63 @@ opens. It uploads the copy on submission. Mark private regions with
 media. The inbox reconstructs a script-free preview in a sandbox.
 Object and record writes are separate. A failed record write can leave an
 unreferenced snapshot.
+
+## Run a custom MCP server
+
+Use [the word counter](examples/headless) for a server without a UI. Choose
+`mcp-v1` and set the entry to `artifact.json`. To add a server to a Solid or
+Svelte app, keep the browser entry and add the manifest alongside it. See
+[Todo](examples/todo/artifact.json) for store operations, a prompt, an event
+and a skill. A manifest reserves `server/`, `skills/` and `artifact.json` for
+the server. These files stay out of the browser bundle. People with source
+access can still read them. Keep secrets out of the package.
+
+Each handler is a standalone ES module exporting an async default function
+`(ctx, input)`. A fresh [JavaScript worker](runtime/README.md) runs it in
+WebAssembly. Declare every handler and store in the manifest. Store operations
+require an `artifacts` binding with the corresponding tools and store URI
+prefix, caller access and current consent. Production keeps guest calls to
+remote servers disabled. Set up reminders from the app through `shell:intents`.
+
+Build and promote the exact version. Use a `self` binding for the app's own
+server. A binding to `endpoint:<artifact UUID>` in another app can call pure
+handlers; it cannot use the target's delegated store or event rights. A
+preview cannot borrow the promoted app's `self` access. Before switching
+versions, reconcile open writes. An unknown outcome requires a read before
+any retry.
+
+External access requires `"external": true`, an owner build, promotion and
+artifact view access. Connect to `/mcp/<artifact UUID>` on the configuration
+origin with OAuth. Request `endpoint:read` for discovery, reads and event
+streams and `endpoint:call` for tools. The token audience is the exact endpoint.
+Review delegated permissions at `/consent?build=<active build UUID>`. The
+platform `/mcp` remains a separate audience. Replacing the active build ends
+access to the previous event stream.
+
+Events belong to one build, user and event name. Declare an optional object
+`schema` for the payload. `ctx.events.emit(name, data)` returns `{id}`.
+Replay covers up to 1,024 entries and seven days. Refresh the snapshot after a
+gap. For store-backed servers, replay and live event delivery require current
+administrative access to every declared store. These events carry only a
+refresh signal: the host discards the supplied data before persistence.
+Read the current resource to enforce record permissions. Each replica allows
+8 streams per user, 24 per artifact and 64 total. Store writes and event
+emission commit separately.
+
+### Deployment and recovery
+
+Compose enables endpoints with a loopback sidecar on both web and builder.
+Pulumi uses `artifacts:enableEndpoints` (default false). Deploy both sidecars
+and migrations before publishing a server. Check `runtime-ready` in each
+sidecar, build the word counter and verify denied access before enabling a
+store-backed app. The sidecar has no application volume or credentials.
+It allows eight concurrent workers, five seconds per invocation and 32 host
+calls. Guest store snapshots and ACLs are capped at 1 MiB; host replies must fit
+the 256 KiB transport budget.
+
+To stop new invocations, set the flag to false and replace both deployments.
+Apps that depend on `self` need their previous UI-only promotion to work
+without the runtime. Preserve stores, receipts and grants for investigation.
 
 ## Bundled shells
 
@@ -622,6 +686,19 @@ bindings. Reload after promotion. The app identity and device preferences
 survive promotions; changing origins revokes access. The ordinary runtime
 host still supports historical previews. Installation requires a network
 connection to load app data and code.
+
+## Personal reminders
+
+Use [Todo's reminder editor](examples/todo/src/reminders.tsx) to preview
+deadlines, review changes, pause or cancel a schedule and inspect delivery
+history. Each installation opts into delivery separately. A schedule can
+exist without any push subscriptions. Enabling an existing task notification
+rule does not approve reminders. Use generic lock-screen text and a local
+route that can handle completed or deleted tasks.
+
+`sent` means the push provider accepted a message. `claimed` means the service
+worker retrieved it. Neither confirms that the user saw a notification.
+Inspect reminders after changes to app permissions or a gap in store history.
 
 ## Store events and Web Push
 

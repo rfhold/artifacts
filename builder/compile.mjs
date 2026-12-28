@@ -112,7 +112,7 @@ const graph = {
     if (!owner) return
     if (source === '\0vite/preload-helper.js') return
     if (source === 'shell:bridge') return bridge
-    if (source === 'shell:live') return '\0' + source
+    if (source === 'shell:intents' || source === 'shell:live') return '\0' + source
     if (dot.has(source)) return dot.get(source)
     if (source === 'shell:navigation') return join(shell, '../bridge/navigation.mjs')
     if (source === 'shell:context') return join(shell, '../bridge/context.mjs')
@@ -128,6 +128,7 @@ const graph = {
     throw new Error(`Unsupported import in ${owner.file}: ${source}`)
   },
   async load(id) {
+    if (id === '\0shell:intents') return `export { intents } from ${JSON.stringify(bridge)}`
     if (id === '\0shell:live') {
       return `import { mcp } from ${JSON.stringify(bridge)}
         import { createLive } from ${JSON.stringify(require.resolve('@artifacts/dot/live'))}

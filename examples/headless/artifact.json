@@ -1,0 +1,15 @@
+{
+  "abi": 1,
+  "external": false,
+  "tools": [{
+    "name": "count_words",
+    "description": "Count whitespace-separated words in text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "text": { "type": "string", "maxLength": 4096 } },
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "handler": "server/count.js"
+  }]
+}

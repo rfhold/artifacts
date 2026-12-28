@@ -268,7 +268,7 @@
       <p class="row" role={shellError ? 'alert' : 'status'}>{shellError ? 'Could not load shells.' : 'Loading shells…'}</p>
     {:else if current || path === '/artifacts/new'}
       {#key path}
-        <ArtifactEditor artifact={current} {artifacts} {shells} {navigate} bind:dirty updated={rows => artifacts = rows} />
+        <ArtifactEditor artifact={current} userId={profile.id} {artifacts} {shells} {navigate} bind:dirty updated={rows => artifacts = rows} />
       {/key}
     {:else}
       <a class="row" href="/" onclick={follow}>Back to artifacts</a>

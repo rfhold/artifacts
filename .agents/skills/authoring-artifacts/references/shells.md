@@ -199,3 +199,34 @@ export async function setTaskAlerts(enabled) {
 ```
 
 Disable the button until the request settles. Reflect success only after host review and subscription. Surface a decline without another prompt. Keep lock-screen text private. Handle the local task route even if the task no longer exists. Turn off only the selected rule. A device disconnect affects more than one preference.
+
+## Build a live interface
+
+Import `shell:dot` and put `data-dot` on the themed container. Both UI shells offer `shell:controls`, `shell:charts` and `shell:live`. Keep unavailable values distinct from zero. Disable controls while data is stale. After a timeout, read the target again before offering another action.
+
+## Schedule a reminder
+
+Use `intents` from `shell:bridge` on a signed-in promoted app. Preview before creating. Ask separately about device delivery in a user gesture. Re-read the revision after each change.
+
+```js
+const definition = {
+  id: 'break',
+  trigger: { after: '30m' },
+  action: { notify: { title: 'Take a break', url: '/' } },
+}
+const preview = await intents.preview(definition)
+// Show preview.occurrences before the user confirms.
+const saved = await intents.create(definition)
+```
+
+Use `intents.inspect(id)` and `intents.history(id)` for status. `intents.cancel(id, revision)` ends the schedule. Add `server: 'artifacts'` and `task: { storeId, collection: 'todos', id }` to tie a reminder to an open task. Declare `get_record` and the exact store prefix. Never assume a browser grant enables delivery on another installation.
+
+## Package a server
+
+For a headless server select `mcp-v1` with entry `artifact.json`. For a UI keep its entry. Declare standalone handlers in the ABI 1 manifest:
+
+```json
+{"abi":1,"external":false,"tools":[{"name":"count","description":"Count characters","inputSchema":{"type":"object","properties":{"text":{"type":"string","maxLength":512}},"required":["text"],"additionalProperties":false},"handler":"server/count.js"}]}
+```
+
+In `server/count.js` use `export default async function(ctx, input) { return { count: [...input.text].length } }`. The worker has no ambient network or filesystem access. Use the app's `self` binding with `tools/call` and `count` after promotion. For another artifact use `endpoint:<UUID>` for pure handlers. External clients require explicit publication, separate endpoint OAuth and view access. Keep server source, skill files and manifests free of credentials.

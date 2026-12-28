@@ -148,7 +148,12 @@ async fn request(
     let build_id = match existing {
         Some(id) => id,
         None => {
-            let cached: Option<String> = if force {
+            let cached: Option<String> = if force
+                || graph
+                    .modules
+                    .values()
+                    .any(|m| m.files.contains_key("artifact.json"))
+            {
                 None
             } else {
                 sqlx::query_scalar(

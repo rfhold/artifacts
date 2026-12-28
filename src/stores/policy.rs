@@ -96,17 +96,21 @@ impl Policy {
             .values()
             .any(|r| r.artifact_field.is_some())
         {
-            self.audience = sqlx::query_scalar::<_, String>(
+            let limit = guest::active().then_some((guest::IPC / 36) as i64);
+            let audience = sqlx::query_scalar::<_, String>(
                 "SELECT id::text FROM documents WHERE owner_id=$1 AND kind='artifact'
-                 AND can_access(principal,acl,$2,'view')",
+                 AND can_access(principal,acl,$2,'view') LIMIT $3",
             )
             .bind(OWNER)
             .bind(&self.actor)
+            .bind(limit.map(|n| n + 1))
             .fetch_all(db)
             .await
-            .map_err(internal)?
-            .into_iter()
-            .collect();
+            .map_err(internal)?;
+            if limit.is_some_and(|n| audience.len() as i64 > n) {
+                return Err(guest::oversized());
+            }
+            self.audience = audience.into_iter().collect();
         }
         Ok(())
     }

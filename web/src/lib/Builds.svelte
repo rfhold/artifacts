@@ -5,10 +5,13 @@
   import type { Build } from '../gen/artifacts/v1/build_pb'
   import BuildLogs from './BuildLogs.svelte'
   import { Button } from './ui'
-  import { warnings } from './access'
+  import { get, warnings } from './access'
+  import { endpointBinding, endpointUrl, manifestPath, type reviewManifest } from './endpoints'
 
-  let { artifact, version, origin, disabled, updated }: {
+  let { artifact, userId, endpoint, version, origin, disabled, updated }: {
     artifact: Artifact
+    userId: string
+    endpoint?: Promise<ReturnType<typeof reviewManifest>>
     version: number
     origin?: string
     disabled: boolean
@@ -96,12 +99,28 @@
       if (action === 'promote') {
         const target = artifact
         const number = version
+        const review = await endpoint
+        const notices: string[] = []
+        if (review?.external) {
+          const { principal } = await get<{ principal: string }>(`/access/artifact/${target.id}`)
+          if (principal !== userId) throw Error('Only the artifact owner can publish an external endpoint.')
+          notices.push(`Publish ${endpointUrl(target.id)} for external OAuth clients. Tools can act with the caller’s approved permissions.`)
+        } else if (review) {
+          notices.push('This endpoint will accept internal calls only. Any current external access will end.')
+        } else if (target.promoted && target.versions[target.promoted - 1]?.files.some(f => f.path === manifestPath)) {
+          notices.push('This version removes the active MCP endpoint. Clients will lose access.')
+        }
+        if (review?.summary) notices.push(review.summary)
+        for (const row of target.versions[number - 1].bindings ?? []) {
+          if (endpointBinding(row.connectionId)) notices.push(`${row.alias} calls ${row.connectionId} with the caller’s consent.`)
+        }
         const messages = await warnings(`/notifications/impact/${target.id}/${number}`)
         if (number !== version || target.revision !== artifact.revision || disabled) {
           error = 'The selected version or artifact changed. Review it before promotion.'
           return
         }
-        if (messages.length && !confirm(`Notification changes for v${number}:\n\n${messages.join('\n')}\n\nPromote this version?`)) return
+        if (messages.length) notices.push(`Notification changes:\n${messages.join('\n')}`)
+        if (notices.length && !confirm(`Review v${number}:\n\n${notices.join('\n\n')}\n\nPromote this version?`)) return
       }
       if (action === 'preview') {
         previewWindow?.close()

@@ -27,11 +27,11 @@ pub(super) struct Create {
     exports: Option<BTreeMap<String, String>>,
     requirements: Option<Requirements>,
     title: String,
-    /// solid-v0 or svelte-v0
+    /// Choose a shell from list_shells: solid-v0, svelte-v0 or mcp-v1 (headless).
     shell_id: String,
     /// UTF-8 source files keyed by relative path. Omit for the shell starter.
     files: Option<BTreeMap<String, String>>,
-    /// Defaults to src/App.tsx or src/App.svelte.
+    /// Defaults to the shell's defaultEntry, artifact.json for mcp-v1.
     entry: Option<String>,
     /// Existing unassigned runtime origin ID.
     origin_id: Option<String>,

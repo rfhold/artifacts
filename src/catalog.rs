@@ -1,5 +1,6 @@
 use crate::{
     Storage, builds,
+    mcp::skills,
     rpc::{
         artifact_service_server::ArtifactService, build_service_server::BuildService,
         connection_service_server::ConnectionService, storage_service_server::StorageService, *,
@@ -33,6 +34,12 @@ pub fn info() -> ServerConfig {
         .enable_resources_list_changed()
         .build();
     capabilities.extra.insert("events".into(), json!({}));
+    if !skills::catalog().is_empty() {
+        capabilities.extensions = ServerCapabilities::builder()
+            .enable_skills()
+            .build()
+            .extensions;
+    }
     ServerConfig::new(capabilities).with_server_info(rmcp::model::Implementation::new(
         "artifacts",
         env!("CARGO_PKG_VERSION"),
@@ -187,6 +194,17 @@ pub async fn call(storage: &Storage, method: &str, params: Value) -> Output {
         ))),
         "ping" => Ok(json!({})),
         "events/list" => listing(json!({"events":crate::events::list()})),
+        "skills/list" if !params["cursor"].is_null() => {
+            Err(Status::invalid_argument("Unknown skill cursor"))
+        }
+        "skills/list" => listing(json!({"skills":skills::catalog()})),
+        "skills/get" => {
+            let skill = skills::catalog()
+                .iter()
+                .find(|s| params["uri"] == s.uri)
+                .ok_or_else(|| Status::invalid_argument("Unknown skill"))?;
+            Ok(json!({"skill":skill,"ttlMs":0,"cacheScope":"private"}))
+        }
         "tools/list" => listing(json!({"tools":tools()})),
         "tools/call" => {
             let name = params["name"]
@@ -213,6 +231,14 @@ pub async fn call(storage: &Storage, method: &str, params: Value) -> Output {
         "resources/list" => listing(resources::list()),
         "resources/templates/list" => listing(resources::templates()),
         "resources/read" => {
+            if let Some(uri) = params["uri"]
+                .as_str()
+                .filter(|uri| uri.starts_with("skill://"))
+            {
+                return skills::read(uri)
+                    .map(|r| json!(r))
+                    .map_err(|_| Status::invalid_argument("Unknown skill file"));
+            }
             resources::read(
                 storage,
                 params["uri"]

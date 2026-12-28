@@ -9,7 +9,7 @@ struct Bundle {
 
 static BUNDLES: &[Bundle] = include!(concat!(env!("OUT_DIR"), "/skills.rs"));
 
-pub(super) fn catalog() -> &'static [Skill] {
+pub(crate) fn catalog() -> &'static [Skill] {
     static CATALOG: OnceLock<Vec<Skill>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         BUNDLES
@@ -32,7 +32,7 @@ pub(super) fn catalog() -> &'static [Skill] {
     })
 }
 
-pub(super) fn read(uri: &str) -> Result<ReadResourceResult, ErrorData> {
+pub(crate) fn read(uri: &str) -> Result<ReadResourceResult, ErrorData> {
     let &(_, bytes) = BUNDLES
         .iter()
         .flat_map(|b| b.files)

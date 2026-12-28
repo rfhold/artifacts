@@ -1,0 +1,118 @@
+html, body { margin: 0; background: #000; color-scheme: dark }
+.home {
+  min-height: 100dvh;
+  max-width: 90rem;
+  margin: auto;
+  padding: clamp(.8rem, 3vw, 2rem);
+  --target: 44px;
+  --warm: #edca8b;
+}
+.home.display { --target: 60px; font-size: clamp(1.1rem, 1.8vw, 2rem) }
+.home header, .home .heading, .home .actions, .home .row, .home .notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .65rem;
+}
+.home .actions { justify-content: start; margin-block: .6rem }
+.home h1 { margin-right: auto; font-size: clamp(2rem, 5vw, 3.3rem) }
+.home h2, .home h3, .home strong { font-weight: 500 }
+.home h2 { font-size: 1.2em }
+.home h3 { margin: .75rem 0 }
+.home .heading { margin: 1.4rem 0 .8rem }
+.home time { font: 1em var(--mono); color: var(--muted) }
+.home p { margin-block: .75rem }
+.home small, .home .status { display: block; color: var(--muted); font-size: .85em }
+.home .warn { color: var(--warm) }
+.home nav, .home .shelf {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  padding: .45rem;
+  margin-inline: -.45rem;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  gap: .45rem;
+}
+.home nav { margin-block: 1rem; position: sticky; top: 0; background: var(--canvas); z-index: 2; border-bottom: 1px solid var(--line) }
+.home nav > *, .home .shelf > * { flex: none; max-width: 90%; scroll-snap-align: start }
+.home a, .home input:not([type=range]), .home select {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
+  color: var(--text);
+  text-decoration: none;
+  background: var(--plate);
+  padding: .5rem .95rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+}
+.home nav a { background: var(--canvas); border: 0 }
+.home a[aria-current], .home .primary:not(:disabled) { background: var(--accent); color: var(--on-accent) }
+.home button { border-color: var(--line) }
+.home :is(a,button):hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--system) }
+.home :is(a,button,input,select,summary) { scroll-margin-block: 6rem }
+.home .summary, .home .room {
+  display: grid;
+  text-align: start;
+  align-content: center;
+  gap: .35rem;
+  min-width: min(11em, 100%);
+  border-radius: var(--panel-radius);
+  padding: 1.15em;
+  background: var(--surface);
+}
+.home .summary strong { font-size: 1.35em; color: var(--ink) }
+.home .room[aria-pressed=true] small { color: inherit }
+.home .plan, .home .tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15em), 1fr));
+  gap: .8rem;
+}
+.home .plan { gap: 3px; padding: .5rem; background: var(--plate); border: 1px solid var(--line) }
+.home .plan .room { border-radius: 2px; min-height: 7.5em; border-color: var(--muted) }
+.home .plan .room.tall { grid-row: span 2 }
+@media (min-width: 42rem) {
+  .home .plan .room.wide { grid-column: span 2 }
+}
+.home .panel, .home .device, .home .notice {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: .65rem;
+  background: var(--surface);
+  border-radius: var(--panel-radius);
+  border: 1px solid var(--line);
+  padding: 1rem;
+}
+.home .panel { margin-block: .9rem }
+.home .panel figure { width: min(100%, 44rem); margin-inline: auto }
+.home .notice { display: flex; position: sticky; top: 5rem; z-index: 1; background: var(--plate) }
+.home .device { padding: .35rem; grid-template-rows: 1fr auto }
+.home .device.lit { border-color: #edca8b60; background: linear-gradient(135deg, #211b12, #0b0b0b) }
+.home .tile { display: grid; gap: .3rem; text-align: start; padding: .8rem; background: transparent; border: none; align-content: start }
+.home .tile strong { font-size: 1.1em }
+.home .tile span { color: var(--system) }
+.home .lit .tile span { color: var(--warm) }
+.home .quick { margin: 0 .35rem .35rem }
+.home .row { text-align: start; background: transparent; border-width: 1px 0 0; border-radius: 0; padding: .7rem 0 }
+.home .reading { font-size: 1.8em; margin: 0 }
+.home .level { text-align: center; border-top: 1px solid var(--line); padding-top: 1rem }
+.home .level .dot-row { justify-content: center }
+.home .level input { flex: 1; min-width: 5rem }
+.home .level + .actions button { width: 100% }
+.home dialog { max-width: min(94vw, 32rem); max-height: 92dvh; overflow-y: auto }
+.home dialog.fullscreen { max-width: 100%; width: 100%; max-height: 100dvh; margin: auto }
+.home .image { padding: 0 }
+.home img { display: block; width: 100%; max-height: 78dvh; object-fit: contain }
+@media (max-width: 42rem) {
+  .home { padding-bottom: calc(6rem + env(safe-area-inset-bottom)) }
+  .home nav { position: fixed; inset: auto 0 0; margin: 0; border-block: 1px solid var(--line) 0; padding-bottom: calc(.5rem + env(safe-area-inset-bottom)) }
+  .home .tiles { grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: .5rem }
+  .home .tile { padding: .4rem; font-size: .94em }
+  .home .notice { top: .3rem }
+  .home .heading input { width: 100% }
+  .home .dot-drawer { padding-bottom: calc(1rem + env(safe-area-inset-bottom)) }
+}

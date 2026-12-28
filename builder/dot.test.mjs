@@ -18,6 +18,7 @@ const imports = `
   import { DurationDial } from 'shell:time'
   import { live } from 'shell:live'
   import { mcp } from 'shell:bridge'
+  import { intents } from 'shell:intents'
   import { directionalFocus, shortcuts } from 'shell:input'
   import { playback } from 'shell:media'
   import { scrollShelf } from 'shell:layout'
@@ -25,7 +26,7 @@ const imports = `
   import { toast, confirm } from 'shell:feedback'
   import { reducedMotion } from 'shell:motion'
   import { navigation } from 'shell:navigation'
-  window.dot = { icons, live, mcp, playback, scrollShelf, floorPlan, toast, confirm,
+  window.dot = { icons, live, mcp, intents, playback, scrollShelf, floorPlan, toast, confirm,
     directionalFocus, shortcuts, navigation, reducedMotion }
 `
 function interaction(solid) {
@@ -72,6 +73,7 @@ for (const shellId of ['solid-v0', 'svelte-v0']) {
     const code = await readFile(join(assets, names.find(name => name.endsWith('.js'))), 'utf8')
     assert.match(code, /Dot fixture/)
     assert.match(code, /notifications\/events\/heartbeat/)
+    assert.match(code, /enableDelivery/)
     assert.match(await readFile(join(assets, names.find(name => name.endsWith('.css'))), 'utf8'), /DotDisplay/)
     assert.equal(names.filter(name => name.endsWith('.txt')).length, 2)
     if (process.env.DOT_PLAYWRIGHT) await browser(t, dist)

@@ -31,6 +31,14 @@ const RELEASES: &[Release] = &[
         entry: "src/App.svelte",
         source: include_str!("../shells/svelte-v0/App.svelte"),
     },
+    Release {
+        id: "mcp-v1",
+        name: "MCP server (headless)",
+        bridge_version: "v1",
+        extensions: &["artifact.json"],
+        entry: "artifact.json",
+        source: "{\"abi\":1,\"external\":false,\"tools\":[]}\n",
+    },
 ];
 
 pub fn validate_entry(id: &str, entry: &str) -> Result<(), Status> {
@@ -38,7 +46,9 @@ pub fn validate_entry(id: &str, entry: &str) -> Result<(), Status> {
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| Status::invalid_argument("Select a bundled shell in Settings."))?;
-    if !shell.extensions.iter().any(|ext| entry.ends_with(ext)) {
+    if (id == "mcp-v1" && entry != shell.entry)
+        || !shell.extensions.iter().any(|ext| entry.ends_with(ext))
+    {
         return Err(Status::invalid_argument(format!(
             "{} requires an entry ending in {}.",
             shell.name,
@@ -110,6 +120,7 @@ impl ArtifactService for Catalog {
     ) -> Result<Response<ListShellsResponse>, Status> {
         let shells = RELEASES
             .iter()
+            .filter(|s| s.id != "mcp-v1" || crate::endpoints::enabled())
             .map(|s| Shell {
                 id: s.id.into(),
                 display_name: s.name.into(),

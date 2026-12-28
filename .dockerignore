@@ -1,6 +1,8 @@
 .git
 .env
 target
+runtime/target
+runtime/guest/target
 web/node_modules
 web/dist
 web/storybook-static

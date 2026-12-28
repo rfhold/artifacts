@@ -15,10 +15,12 @@ mod builds;
 mod catalog;
 mod consent;
 mod dependencies;
+mod endpoints;
 mod events;
 mod graph;
 mod icons;
 mod identity;
+mod intents;
 mod launch;
 mod mcp;
 mod oauth;
@@ -29,6 +31,8 @@ mod remote;
 mod remote_events;
 mod rules;
 mod runtime;
+#[path = "endpoints/runner/sidecar.rs"]
+mod runtime_sidecar;
 mod shells;
 mod stores;
 mod worker;
@@ -214,8 +218,8 @@ impl StorageService for Storage {
             return Err(denied());
         }
         let current = sqlx::query_as::<_, (i32, Value,bool,String)>(
-            "SELECT revision, body, can_access(principal,acl,$4,$5),principal FROM documents WHERE owner_id=$1 AND kind=$2 AND id=$3::text::uuid FOR UPDATE"
-        ).bind(OWNER).bind(kind).bind(&req.id).bind(&actor).bind(if kind=="artifact" && req.json.is_some(){"edit"}else{"owner"}).fetch_optional(&mut *tx).await.map_err(internal)?;
+            "SELECT revision, CASE WHEN revision=$6 THEN body ELSE 'null'::jsonb END, can_access(principal,acl,$4,$5),principal FROM documents WHERE owner_id=$1 AND kind=$2 AND id=$3::text::uuid FOR UPDATE"
+        ).bind(OWNER).bind(kind).bind(&req.id).bind(&actor).bind(if kind=="artifact" && req.json.is_some(){"edit"}else{"owner"}).bind(i64::from(req.expected_revision)).fetch_optional(&mut *tx).await.map_err(internal)?;
         if !trusted && current.as_ref().is_some_and(|r| !r.2) {
             return Err(denied());
         }
@@ -374,6 +378,13 @@ impl StorageService for Storage {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if env::args().nth(1).as_deref() == Some("runtime-ready") {
+        tokio::net::TcpStream::connect(runtime_sidecar::ADDRESS).await?;
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("runtime-sidecar") {
+        return runtime_sidecar::serve().await;
+    }
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = PgPool::connect(&env::var("DATABASE_URL")?).await?;
     Migrator::new(Path::new("migrations"))
@@ -446,8 +457,9 @@ async fn main() -> anyhow::Result<()> {
                     access::agent,
                 )),
         )
+        .merge(endpoints::routes(runtime.clone()))
         .merge(identity::routes(db.clone()))
-        .merge(authorization::routes(db.clone()))
+        .merge(authorization::routes(db.clone()).layer(axum::Extension(runtime.clone())))
         .merge(consent::routes(db.clone()).layer(axum::Extension(oauth)))
         .route(
             "/oauth/client-metadata.json",

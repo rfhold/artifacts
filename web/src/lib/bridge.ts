@@ -5,7 +5,7 @@ import { offerPdf } from '../../../shells/bridge/save.mjs'
 
 const cached = new Set([
   'server/discover', 'tools/list', 'resources/list', 'resources/templates/list',
-  'resources/read', 'events/list', 'prompts/list',
+  'resources/read', 'events/list',
 ])
 
 type Request = {
@@ -87,13 +87,15 @@ export function attachBridge(frame: HTMLIFrameElement, launch: LaunchArtifactRes
 
       // Cache only completed reads so each in-flight call can be canceled independently.
       const key = [...scope, alias, method, paramsJson]
-      const entry = cached.has(method) && queries.getQueryState<string>(key)
+      const cacheable = cached.has(method) &&
+        (method !== 'resources/read' || !JSON.parse(paramsJson)?.uri?.startsWith('skill://'))
+      const entry = cacheable && queries.getQueryState<string>(key)
       let resultJson = entry && Date.now() - entry.dataUpdatedAt < 5000 ? entry.data : undefined
       if (resultJson === undefined) {
         const before = generation
         resultJson = (await bridge.pass(input, { signal })).resultJson
         if (signal.aborted) return
-        if (cached.has(method) && before === generation) queries.setQueryData(key, resultJson)
+        if (cacheable && before === generation) queries.setQueryData(key, resultJson)
       }
       port?.postMessage({ type: 'result', id, resultJson })
     } catch (error) {

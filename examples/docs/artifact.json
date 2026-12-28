@@ -1,0 +1,64 @@
+{
+  "abi": 1,
+  "external": false,
+  "stores": {
+    "documents": {
+      "alias": "artifacts",
+      "collection": "objects",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "prefix": "manual/",
+      "operations": ["listObjects", "readObject"]
+    }
+  },
+  "tools": [
+    {
+      "name": "search_documents",
+      "description": "Search accessible document paths. Follow nextCursor even after an empty page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "maxLength": 256 },
+          "cursor": { "type": "string", "maxLength": 4096 }
+        },
+        "additionalProperties": false
+      },
+      "handler": "server/search.js"
+    },
+    {
+      "name": "read_document",
+      "description": "Read UTF-8 text by exact store key. Pass expectedRevision to check that the current revision still matches.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "expectedRevision": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      },
+      "handler": "server/document.js"
+    }
+  ],
+  "resources": [
+    { "name": "documents", "uri": "docs://documents", "handler": "server/search.js" }
+  ],
+  "prompts": [
+    {
+      "name": "review_document",
+      "description": "Suggest editorial changes for one accessible text document. Choose clarity, structure or consistency.",
+      "arguments": [
+        { "name": "key", "description": "Exact key from search_documents.", "required": true },
+        { "name": "focus", "description": "clarity, structure or consistency", "required": true },
+        { "name": "expectedRevision", "description": "Stop if this revision no longer matches." }
+      ],
+      "handler": "server/document.js"
+    }
+  ],
+  "skills": [
+    {
+      "name": "review-docs",
+      "description": "Use for Docs file searches, document lookup and editorial review of a specific revision.",
+      "path": "skills/review-docs/SKILL.md"
+    }
+  ]
+}

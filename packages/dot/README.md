@@ -42,6 +42,8 @@ export default function App() {
 - `shell:time` exports `DurationDial` with seconds as its unit. Its defaults span 0–3600 seconds in one-minute steps.
   `duration(seconds)` formats elapsed time. `countdown(deadlineMs, update)` returns a cleanup function.
   `zoned(epochMs, timeZone, locale?)` and `recurrencePreview(epochMsArray, timeZone, locale?)` format server occurrences.
+- `shell:intents` re-exports `{ intents }` from `shell:bridge`. Call `intents.preview(definition)` for schedule occurrences in the installed app.
+  Use `list`, `inspect`, `history`, `create`, `update`, `pause`, `resume`, `snooze`, `cancel`, `enableDelivery` and `disableDelivery` per the bridge contract.
 - `shell:charts` exports `Sparkline`, `Gauge`, `plot(points)` and `nearest(points, epochMs)`.
   Pass `Sparkline` a `label` and ascending, distinct `{time: epochMs, value: number | null}` points.
   Use `null` to mark a gap. `cursor` and `onCursor` share a time across charts.

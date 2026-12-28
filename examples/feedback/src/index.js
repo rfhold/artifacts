@@ -5,21 +5,23 @@ import { capture } from './snapshot.js'
 
 const markup = `
   <style>
-    dialog { font: 15px/1.5 system-ui; color: #172c32; background: white; padding: 0;
-      border: 0; border-radius: 18px; width: min(440px, 92vw); box-shadow: 0 20px 80px #10252944 }
-    dialog::backdrop { background: #10252980 }
+    :focus-visible { outline: 2px solid #faf5eb; outline-offset: 2px }
+    dialog { color-scheme: dark; font: 15px/1.55 'Noto Sans', system-ui; color: #f1f3f7; background: #09090b; padding: 0;
+      border: 1px solid #ffffff32; border-radius: 16px; width: min(440px, 92vw); box-shadow: 0 20px 80px #0008 }
+    dialog::backdrop { background: #000a }
     form { padding: clamp(18px, 5vw, 28px); display: grid; gap: 16px }
     h2, p { margin: 0 }
-    p { font-size: 14px; color: #53686e }
+    h2 { font: 1.8em/1.25 Dots, system-ui; color: #faf5eb }
+    p { font-size: 14px; color: #c4c7cd }
     label { display: grid; gap: 6px; font-weight: 600 }
-    textarea, select, button { font: 400 16px system-ui; border: 1px solid #adc0c5;
-      border-radius: 9px; padding: 10px; background: white; color: inherit }
+    textarea, select, button { font: 400 16px system-ui; border: 1px solid #ffffff42;
+      border-radius: 10px; padding: 10px; min-height: 44px; background: #111114; color: inherit }
     textarea { resize: vertical; min-height: 100px; width: 100%; box-sizing: border-box }
     footer { display: flex; gap: 10px; justify-content: end; flex-wrap: wrap }
     button { cursor: pointer; font-size: 14px; font-weight: 600; padding: 10px 16px }
-    button[type=submit] { background: #006b60; color: white; border-color: transparent }
+    button[type=submit] { background: #faf5eb; color: black; border-color: transparent }
     button:disabled { opacity: .6; cursor: wait }
-    [role=alert] { color: #ab3020; overflow-wrap: anywhere }
+    [role=alert] { color: #ff7a69; overflow-wrap: anywhere }
     p:empty { display: none }
   </style>
   <dialog aria-labelledby="heading">
@@ -156,7 +158,7 @@ export function defineFeedbackButton(name = 'feedback-button') {
     constructor() {
       super()
       const root = this.attachShadow({ mode: 'open' })
-      root.innerHTML = `<style>button{font:inherit;color:white;background:#006b60;padding:.6em 1em;border:0;border-radius:9px;cursor:pointer}</style>
+      root.innerHTML = `<style>button{font:inherit;color:black;background:#faf5eb;padding:.6em 1em;border:1px solid #9599a2;border-radius:10px;cursor:pointer;min-height:44px}button:focus-visible{outline:2px solid currentColor;outline-offset:-4px}</style>
         <button part="button" type="button" aria-haspopup="dialog"><slot>Feedback</slot></button>`
       root.querySelector('button').onclick = () => {
         this.feedback ??= createFeedback({ binding: this.getAttribute('binding') || 'feedback' })

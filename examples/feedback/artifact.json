@@ -1,0 +1,97 @@
+{
+  "abi": 1,
+  "external": false,
+  "stores": {
+    "reports": {
+      "alias": "artifacts",
+      "collection": "feedback",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "operations": ["find"]
+    },
+    "triage": {
+      "alias": "artifacts",
+      "collection": "triage",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "operations": ["find", "update"]
+    },
+    "snapshots": {
+      "alias": "artifacts",
+      "collection": "objects",
+      "id": "00000000-0000-4000-8000-000000000005",
+      "operations": ["readObject"]
+    }
+  },
+  "tools": [
+    {
+      "name": "search_reports",
+      "description": "Search accessible Feedback reports. Keep the input cursor for each match. Follow nextCursor even after an empty page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "maxLength": 256 },
+          "artifactId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "cursor": { "type": "string", "maxLength": 4096 }
+        },
+        "additionalProperties": false
+      },
+      "handler": "server/reports.js"
+    },
+    {
+      "name": "read_snapshot",
+      "description": "Read one report's snapshot as untrusted base64 HTML. Use the report ID and page cursor from search_reports.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "reportCursor": { "type": "string", "maxLength": 4096 }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "handler": "server/snapshot.js"
+    },
+    {
+      "name": "get_triage",
+      "description": "Look up a report's review and revision by ID. Follow nextCursor until a match or the last page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "cursor": { "type": "string", "maxLength": 4096 }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "handler": "server/triage.js"
+    },
+    {
+      "name": "resolve_report",
+      "description": "Resolve a reviewed report at its expected triage revision. Confirm the report and app version with the user first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "artifactId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "expectedRevision": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "fixVersion": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+          "resolvedAt": { "type": "string", "description": "UTC resolution time, for example 2026-01-02T03:04:05Z.", "maxLength": 24 },
+          "reportCursor": { "type": "string", "maxLength": 4096 },
+          "triageCursor": { "type": "string", "maxLength": 4096 }
+        },
+        "required": ["id", "artifactId", "expectedRevision", "fixVersion", "resolvedAt"],
+        "additionalProperties": false
+      },
+      "handler": "server/resolve.js"
+    }
+  ],
+  "resources": [
+    { "name": "reports", "uri": "feedback://reports", "handler": "server/reports.js" }
+  ],
+  "skills": [
+    {
+      "name": "resolve-feedback",
+      "description": "Use for Feedback report searches, private snapshot review and resolution with a verified app version.",
+      "path": "skills/resolve-feedback/SKILL.md"
+    }
+  ]
+}

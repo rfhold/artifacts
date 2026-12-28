@@ -2,12 +2,13 @@
   import { untrack } from 'svelte'
   import { Button, TextField } from './ui'
   import type { Artifact, Version } from './artifacts'
-  import { load, type Store } from './stores/storage'
+  import { load, type Item, type Store } from './stores/storage'
   import Purpose from './Purpose.svelte'
 
-  let { artifacts, version, changed }: {
+  let { artifacts, version, appFiles, changed }: {
     artifacts: Artifact[]
     version?: Version
+    appFiles: Item[]
     changed: () => void
   } = $props()
   let imports = $state(untrack(() => Object.entries(version?.imports ?? {}).map(([alias, pin]) => ({ alias, ...pin }))))
@@ -103,7 +104,7 @@
       <TextField label="Subpath" name="subpath" bind:value={entry.name} required pattern="\.|[a-zA-Z0-9_\-]+(\/[a-zA-Z0-9_\-]+)*" />
       <label>Export file
         <select name="exportFile" required bind:value={entry.file}>
-          {#each version?.files ?? [] as file}<option value={file.path}>{file.path}</option>{/each}
+          {#each appFiles as file}<option value={file.path}>{file.path}</option>{/each}
         </select>
       </label>
       <Button label="Remove" variant="secondary" onclick={() => { exports.splice(i, 1); changed() }} />

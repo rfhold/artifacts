@@ -42,13 +42,10 @@ fn check(response: &Response) -> Result<(), Status> {
 }
 
 fn metadata(params: &mut Value) -> Result<(), Status> {
-    let mut capabilities = ClientCapabilities::default();
-    capabilities.extensions =
-        Some([("io.modelcontextprotocol/events".into(), Default::default())].into());
     let context = RequestMetaObject::with_client_context(
         ProtocolVersion::V_2026_07_28,
         identity(),
-        capabilities,
+        client_capabilities(true),
     );
     params
         .as_object_mut()
@@ -298,6 +295,11 @@ mod tests {
         assert_eq!(params["_meta"]["progressToken"], 42);
         assert_eq!(
             params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"]["io.modelcontextprotocol/events"],
+            json!({})
+        );
+        assert_eq!(
+            params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"]
+                [SKILLS_EXTENSION_ID],
             json!({})
         );
         assert_eq!(header("\r\n"), "=?base64?DQo=?=");

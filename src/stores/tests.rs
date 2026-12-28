@@ -318,11 +318,170 @@ fn tree() -> Body {
     body
 }
 
+fn put_json(id: &str, fields: Value) -> Value {
+    json!({"put":{"key":{"collection":"nodes","id":id},"fieldsJson":fields.to_string()}})
+}
+
 fn put(id: &str, fields: Value) -> Mutation {
-    serde_json::from_value(
-        json!({"put":{"key":{"collection":"nodes","id":id},"fieldsJson":fields.to_string()}}),
+    serde_json::from_value(put_json(id, fields)).unwrap()
+}
+
+#[tokio::test]
+async fn guest_checks_the_selected_page_and_the_write_reply() {
+    let mut body = tree();
+    body.schema["collections"][0]["schema"]["properties"]["text"] = json!({"type":"string"});
+    for id in ["a", "b"] {
+        body.apply(vec![put(id, json!({"text":"x".repeat(guest::IPC / 2)}))])
+            .unwrap();
+    }
+    let mut req = FindRecordsRequest {
+        collection: "nodes".into(),
+        ..Default::default()
+    };
+    assert_eq!(body.find(req.clone()).unwrap().records.len(), 2);
+    crate::endpoints::GUEST
+        .scope((), async {
+            assert_eq!(
+                body.find(req.clone()).unwrap_err().code(),
+                tonic::Code::ResourceExhausted
+            );
+            req.limit = 1;
+            req.cursor = body.find(req.clone()).unwrap().next_cursor;
+            assert_eq!(
+                body.find(req).unwrap().records[0].key.as_ref().unwrap().id,
+                "b"
+            );
+
+            let put = put("c", json!({"text":"x".repeat(guest::IPC - 32)}));
+            assert_eq!(
+                body.apply(vec![put]).unwrap_err().code(),
+                tonic::Code::ResourceExhausted
+            );
+            assert!(body.item("nodes/c").is_err());
+        })
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable GUEST_STORE_FIXTURE_DATABASE_URL"]
+async fn guest_store_limits_before_transfer_and_commit() -> anyhow::Result<()> {
+    use crate::endpoints::GUEST;
+    use base64::engine::general_purpose::STANDARD;
+    use tonic::Code;
+
+    let db = sqlx::PgPool::connect(&std::env::var("GUEST_STORE_FIXTURE_DATABASE_URL")?).await?;
+    sqlx::migrate::Migrator::new(std::path::Path::new("migrations"))
+        .await?
+        .run(&db)
+        .await?;
+    let storage = Storage {
+        db,
+        changes: tokio::sync::broadcast::channel(8).0,
+        blobs: std::sync::Arc::new(object_store::memory::InMemory::new()),
+    };
+    let actor = Uuid::new_v4().to_string();
+    let invoke = |name, args| crate::access::as_actor(actor.clone(), call(&storage, name, args));
+    let objects = invoke(
+        "create_store",
+        json!({"spec":{"name":"Objects","objects":{}}}),
     )
-    .unwrap()
+    .await?;
+    let id = &objects["store"]["id"];
+    let key = json!({"storeId":id,"key":"large"});
+    let data = STANDARD.encode(vec![0; guest::IPC / 4 * 3]);
+    invoke("put_object", json!({"key":key,"data":data})).await?;
+    let read = || invoke("read_object", json!({"key":key}));
+    assert_eq!(
+        GUEST.scope((), read()).await.unwrap_err().code(),
+        Code::ResourceExhausted
+    );
+    sqlx::query(
+        "UPDATE documents SET body=jsonb_set(body,'{items,0,size}','1') WHERE id=$1::text::uuid",
+    )
+    .bind(id.as_str().unwrap())
+    .execute(&storage.db)
+    .await?;
+    assert_eq!(
+        GUEST.scope((), read()).await.unwrap_err().code(),
+        Code::ResourceExhausted
+    );
+    assert_eq!(read().await?["data"], data);
+    for key in ["a", "b"] {
+        let key = json!({"storeId":id,"key":key});
+        invoke(
+            "put_object",
+            json!({"key":key,"data":"eA==","contentType":"\n".repeat(guest::IPC / 4)}),
+        )
+        .await?;
+        let small = GUEST
+            .scope((), invoke("read_object", json!({"key":key})))
+            .await?;
+        assert_eq!(small["data"], "eA==");
+    }
+    let list = || invoke("list_objects", json!({"storeId":id}));
+    assert_eq!(
+        GUEST.scope((), list()).await.unwrap_err().code(),
+        Code::ResourceExhausted
+    );
+    assert_eq!(list().await?["objects"].as_array().unwrap().len(), 3);
+
+    let records = invoke(
+        "create_store",
+        json!({"spec":{"name":"Records","relational":{
+            "collections":[{"name":"nodes","schemaJson":"{\"type\":\"object\"}"}]
+        }}}),
+    )
+    .await?;
+    let id = &records["store"]["id"];
+    let write = |key, size| {
+        invoke(
+            "write_batch",
+            json!({"storeId":id,"mutations":[put_json(key,json!({"text":"x".repeat(size)}))]}),
+        )
+    };
+    GUEST.scope((), write("ok", 32)).await?;
+    let large = guest::IPC - 32;
+    assert_eq!(
+        GUEST
+            .scope((), write("large", large))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::ResourceExhausted
+    );
+    let get = |key| {
+        invoke(
+            "get_record",
+            json!({"storeId":id,"key":{"collection":"nodes","id":key}}),
+        )
+    };
+    assert_eq!(get("large").await.unwrap_err().code(), Code::NotFound);
+    write("large", large).await?;
+    assert_eq!(
+        GUEST.scope((), get("large")).await.unwrap_err().code(),
+        Code::ResourceExhausted
+    );
+    GUEST.scope((), get("ok")).await?;
+    write("padded", guest::IPC - 1024).await?;
+    write("another", guest::IPC - 1024).await?;
+    write("almost", guest::IPC - 4096).await?;
+    assert_eq!(
+        GUEST
+            .scope((), write("overflow", 8192))
+            .await
+            .unwrap_err()
+            .code(),
+        Code::ResourceExhausted
+    );
+    assert_eq!(get("overflow").await.unwrap_err().code(), Code::NotFound);
+    GUEST.scope((), get("ok")).await?;
+    write("other", guest::SNAPSHOT as usize).await?;
+    assert_eq!(
+        GUEST.scope((), get("ok")).await.unwrap_err().code(),
+        Code::ResourceExhausted
+    );
+    get("ok").await?;
+    Ok(())
 }
 
 #[test]

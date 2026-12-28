@@ -253,6 +253,10 @@ function server(alias) {
     listResources: (params, options) => request('resources/list', params, options),
     listResourceTemplates: (params, options) => request('resources/templates/list', params, options),
     readResource: (params, options) => request('resources/read', params, options),
+    listPrompts: (params, options) => request('prompts/list', params, options),
+    getPrompt: (params, options) => request('prompts/get', params, options),
+    listSkills: (params, options) => request('skills/list', params, options),
+    getSkill: (params, options) => request('skills/get', params, options),
     listEvents: (params, options) => request('events/list', params, options),
     listen: (params, options) => stream('subscriptions/listen', params, options),
     streamEvents: (params, options) => stream('events/stream', params, options),
@@ -275,6 +279,39 @@ function permission() {
     ? window.Notification.permission : 'unsupported'
 }
 
+export async function registerPush() {
+  if (!broker() || permission() !== 'granted') throw new Error('Allow notifications before subscribing')
+  await ready()
+  await registerWorker()
+  const { pushManager } = await navigator.serviceWorker.ready
+  const { key } = await json('key')
+  const bytes = atob(key.replaceAll('-', '+').replaceAll('_', '/'))
+  const subscription = await pushManager.subscribe({
+    userVisibleOnly: true, applicationServerKey: Uint8Array.from(bytes, c => c.charCodeAt(0)),
+  })
+  await post('register', subscription.toJSON())
+}
+
+async function intent(op, options = {}) {
+  if (!standalone() || broker()) throw new Error('Open the installed app to use reminders')
+  return viaHost('intent', { op, ...options })
+}
+
+export const intents = {
+  list: () => intent('list'),
+  inspect: id => intent('inspect', { id }),
+  history: id => intent('history', { id }),
+  preview: definition => intent('preview', { definition }),
+  create: definition => intent('create', { definition }),
+  update: (definition, revision) => intent('update', { definition, revision }),
+  pause: (id, revision) => intent('pause', { id, revision }),
+  resume: (id, revision) => intent('resume', { id, revision }),
+  snooze: (id, after, revision) => intent('snooze', { id, after, revision }),
+  cancel: (id, revision) => intent('cancel', { id, revision }),
+  enableDelivery: (id, revision) => intent('enableDelivery', { id, revision }),
+  disableDelivery: (id, revision) => intent('disableDelivery', { id, revision }),
+}
+
 export const notifications = {
   permission: () => standalone() && !broker() ? viaHost('permission') : permission(),
   async requestPermission() {
@@ -284,16 +321,7 @@ export const notifications = {
   },
   async subscribe(rule) {
     if (standalone() && !broker()) return viaHost('subscribe', rule)
-    if (permission() !== 'granted') throw new Error('Allow notifications before subscribing')
-    await ready()
-    await registerWorker()
-    const { pushManager } = await navigator.serviceWorker.ready
-    const { key } = await json('key')
-    const bytes = atob(key.replaceAll('-', '+').replaceAll('_', '/'))
-    const subscription = await pushManager.subscribe({
-      userVisibleOnly: true, applicationServerKey: Uint8Array.from(bytes, c => c.charCodeAt(0)),
-    })
-    await post('register', subscription.toJSON())
+    await registerPush()
     await post('subscribe', rule)
   },
   async listSubscriptions() {

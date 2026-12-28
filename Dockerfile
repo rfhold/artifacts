@@ -58,13 +58,24 @@ COPY packages/geometry packages/geometry
 COPY packages/pdf packages/pdf
 COPY shells shells
 COPY builder builder
+COPY runtime runtime
 COPY src src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     cargo build --locked && cp target/debug/artifacts /artifacts
 
+FROM rust:1.98-trixie AS javascript
+RUN apt-get update && apt-get install -y --no-install-recommends clang llvm \
+    && rustup target add wasm32-unknown-unknown
+WORKDIR /worker
+COPY runtime/ .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/worker/target \
+    cargo build --locked --release -j2 && cp target/release/artifacts-runtime /artifacts-runtime
+
 FROM node AS builder
 WORKDIR /app
+COPY --from=javascript /artifacts-runtime .
 COPY --from=server /artifacts .
 COPY --from=solid-v0 /shells/solid-v0 /opt/shells/solid-v0
 COPY --from=svelte-v0 /shells/svelte-v0 /opt/shells/svelte-v0
@@ -84,6 +95,7 @@ USER 65532:65532
 
 FROM debian:trixie-slim AS web-server
 WORKDIR /app
+COPY --from=javascript /artifacts-runtime .
 RUN install -d -o 65534 -g 65534 -m 700 /var/lib/artifacts
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=server /artifacts .

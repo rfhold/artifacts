@@ -50,6 +50,39 @@ export function tree(paths, query) {
   return root
 }
 
+export function destination(from, href, home, files) {
+  const target = resolve(from, href, home)
+  if (!target) return
+  const { path, fragment } = target
+  const match = [path, path + '.md', path + '/README.md'].find(p => files.has(p))
+  return { path: match ?? path, fragment, found: !!match }
+}
+
+export function referringPages(index, path, home, files) {
+  if (!files.has(path)) return []
+  const sources = []
+  for (const [from, page] of index) {
+    if (from !== path && page.revision === files.get(from)?.revision &&
+        page.links.some(href => destination(from, href, home, files)?.path === path)) sources.push(from)
+  }
+  return sources
+}
+
+// Trim unchanged edges in linear time, even for large replacements.
+export function changes(saved, draft) {
+  const before = saved.split('\n')
+  const after = draft.split('\n')
+  let start = 0
+  while (start < before.length && before[start] === after[start]) start++
+  let end = before.length
+  let last = after.length
+  while (end > start && last > start && before[end - 1] === after[last - 1]) {
+    end--
+    last--
+  }
+  return { line: start + 1, before: before.slice(start, end).join('\n'), after: after.slice(start, last).join('\n') }
+}
+
 export function encode(bytes) {
   let text = ''
   for (let i = 0; i < bytes.length; i += 32768) {

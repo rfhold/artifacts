@@ -15,7 +15,7 @@ use std::time::Duration;
 
 mod management;
 mod scope;
-mod skills;
+pub(crate) mod skills;
 
 #[derive(PartialEq)]
 struct Agent {
@@ -140,14 +140,7 @@ impl Artifacts {
 
 impl ServerHandler for Artifacts {
     fn get_info(&self) -> ServerConfig {
-        let mut info = catalog::info();
-        if !skills::catalog().is_empty() {
-            info.capabilities.extensions = ServerCapabilities::builder()
-                .enable_skills()
-                .build()
-                .extensions;
-        }
-        info
+        catalog::info()
     }
 
     async fn list_skills(

@@ -128,6 +128,8 @@ const natsSecret = new k8s.core.v1.Secret("artifacts-nats", {
   stringData: { "nats.creds": credentials },
 }, { replaceOnChanges: ["stringData"] });
 const commonEnv: k8s.types.input.core.v1.EnvVar[] = [
+  { name: "ARTIFACTS_SIDECAR", value: "1" },
+  { name: "ARTIFACTS_ENDPOINTS", value: config.getBoolean("enableEndpoints") ? "1" : "0" },
   { name: "NATS_URL", value: "nats://nats.nats.svc.cluster.local:4222" },
   { name: "NATS_CREDENTIALS_FILE", value: "/etc/nats/nats.creds" },
   { name: "DATABASE_URL", valueFrom: secret("artifacts-postgres-app", "uri") },
@@ -199,6 +201,19 @@ for (const component of ["web", "builder"]) {
               { name: "ca", mountPath: "/etc/postgres", readOnly: true },
               web ? { name: "keys", mountPath: "/var/lib/artifacts" } : { name: "tmp", mountPath: "/tmp" },
             ],
+          }, {
+            name: "runtime",
+            image: image("image"),
+            args: ["runtime-sidecar"],
+            readinessProbe: { exec: { command: ["/app/artifacts", "runtime-ready"] }, periodSeconds: 10, timeoutSeconds: 3 },
+            securityContext: {
+              runAsUser: 65531, runAsGroup: 65531, allowPrivilegeEscalation: false,
+              readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
+            },
+            resources: {
+              requests: { cpu: "50m", memory: "64Mi" },
+              limits: { cpu: "1", memory: "512Mi" },
+            },
           }],
           volumes: [
             { name: "nats", secret: { secretName: natsSecret.metadata.name, defaultMode: 0o440 } },

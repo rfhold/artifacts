@@ -1,4 +1,4 @@
-import { mcp, notifications, disconnect, routeURL, readRoute } from './sdk.js'
+import { mcp, notifications, registerPush, disconnect, routeURL, readRoute } from './sdk.js'
 import { offerPdf } from './save.js'
 
 const frame = document.querySelector('iframe')
@@ -25,26 +25,45 @@ url.searchParams.set('__build', buildId)
 url.searchParams.set('__frame', window.__artifactFrame)
 window.__artifactBuild = `${buildId}.${window.__artifactDevice}`
 const jobs = new Map()
-const device = window.__installable ? { ...notifications, subscribe, disconnect } : {}
+const device = window.__installable ? { ...notifications, subscribe, intent, disconnect } : {}
 let reviewing = false
 
-async function subscribe(rule) {
+async function request(route, body) {
+  const response = await fetch(`/_pwa/${route}`, {
+    method: 'POST', credentials: 'same-origin', redirect: 'error',
+    headers: { 'Content-Type': 'application/json', 'X-Artifact-Build': window.__artifactBuild },
+    body: JSON.stringify(body),
+  })
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !result || result.error) throw Error(result?.error || 'Unable to process this request')
+  return result
+}
+
+function intent(body) {
+  if (['list', 'inspect', 'history', 'preview', 'pause', 'cancel', 'disableDelivery'].includes(body?.op)) {
+    return request('intents', body)
+  }
+  if (!['create', 'update', 'resume', 'snooze', 'enableDelivery'].includes(body?.op)) throw Error('Invalid reminder request')
+  return review(body, true)
+}
+
+function subscribe(rule) { return review(rule, false) }
+
+async function review(rule, reminder) {
   if (reviewing) throw Error('A notification request is already open')
   reviewing = true
   const dialog = document.createElement('dialog')
   try {
-    const response = await fetch('/_pwa/proposal', {
-      method: 'POST', credentials: 'same-origin', redirect: 'error',
-      headers: { 'Content-Type': 'application/json', 'X-Artifact-Build': window.__artifactBuild },
-      body: JSON.stringify(rule),
-    })
-    if (!response.ok) throw Error('Unable to review this notification request')
-    const { challenge, actor, purpose, connection, target, definition } = await response.json()
+    const { challenge, actor, purpose, connection, target, definition } = await request(reminder ? 'intents' : 'proposal', rule)
+    if (!challenge) throw Error('This request needs a new review')
     dialog.style.cssText = 'color-scheme:dark;color:#e5edf4;background:#101820;border:1px solid #344653;border-radius:14px;box-sizing:border-box;max-width:min(36rem,92vw);max-height:80vh;overflow:auto;overflow-wrap:anywhere'
     const title = document.createElement('h2')
-    title.textContent = 'Allow background notifications?'
+    title.textContent = reminder ? 'Allow this reminder?' : 'Allow background notifications?'
     const description = document.createElement('p')
     description.textContent = `${location.origin} wants to create or replace a rule for ${actor}. It can display messages even when this app is closed.`
+    if (reminder) description.textContent = `${location.origin} requests a reminder for ${actor}. ` +
+      (rule.op === 'enableDelivery' ? 'Allow notifications on this device, even when the app is closed.' :
+        'The reminder runs when the app is closed. Only devices you enable receive notifications.')
     const details = document.createElement('div')
     const destination = target
       ? { connection, endpoint: target[0], authentication: target[1], scopes: target[2] }
@@ -62,13 +81,13 @@ async function subscribe(rule) {
         parent.append(row)
       }
     }
-    describe(details, { purpose, destination, rule: definition })
+    describe(details, reminder ? { operation: rule.op, snooze: rule.after, purpose, reminder: definition } : { purpose, destination, rule: definition })
     const cancel = document.createElement('button')
     cancel.textContent = 'Cancel'
     cancel.autofocus = true
     cancel.onclick = () => dialog.close()
     const allow = document.createElement('button')
-    allow.textContent = 'Allow this rule'
+    allow.textContent = reminder ? 'Allow reminder' : 'Allow this rule'
     const buttonStyle = 'font:inherit;padding:10px 14px;margin:4px;border-radius:9px;cursor:pointer;'
     cancel.style.cssText = buttonStyle + 'border:1px solid #657e92;background:#213241;color:#e5edf4'
     allow.style.cssText = buttonStyle + 'border:1px solid #6dddd0;background:#6dddd0;color:#082b28'
@@ -79,7 +98,9 @@ async function subscribe(rule) {
     dialog.showModal()
     await closed
     if (dialog.returnValue !== 'allow') throw Error('Notification rule declined')
-    await notifications.subscribe({ challenge })
+    if (!reminder) return await notifications.subscribe({ challenge })
+    if (rule.op === 'enableDelivery') await registerPush()
+    return await request('intents-approve', { challenge })
   } finally {
     dialog.remove()
     reviewing = false

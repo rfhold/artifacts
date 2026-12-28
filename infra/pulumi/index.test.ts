@@ -76,6 +76,12 @@ SUFIXTURE
     expect(pod.volumes).toContainEqual({ name: "nats", secret: { secretName: "fixture-nats", defaultMode: 0o440 } });
     expect(env(name)).toContainEqual({ name: "NATS_CREDENTIALS_FILE", value: "/etc/nats/nats.creds" });
     expect(JSON.stringify(pod)).not.toContain("SUFIXTURE");
+    const sandbox = pod.containers[1];
+    expect(sandbox.name).toBe("runtime");
+    expect(sandbox.volumeMounts).toBeUndefined();
+    expect(sandbox.env).toBeUndefined();
+    expect(sandbox.securityContext.runAsUser).toBe(65531);
+    expect(sandbox.securityContext.allowPrivilegeEscalation).toBe(false);
   }
   expect(web).toContainEqual({ name: "PLATFORM_ADMIN_SUBJECT", value: "fixture-admin" });
   expect(web).toEqual(expect.arrayContaining([
@@ -86,5 +92,5 @@ SUFIXTURE
     { name: "OAUTH_CALLBACK_URL", value: "https://app.example.test/oauth/callback" },
   ]));
   expect(JSON.stringify(web)).not.toMatch(/fixture-secret|ARTIFACTS_LEGACY_SUBJECT/);
-  expect(JSON.stringify(env("artifacts-builder"))).not.toMatch(/fixture-secret|OIDC_|ARTIFACTS_|PLATFORM_ADMIN/);
+  expect(JSON.stringify(env("artifacts-builder"))).not.toMatch(/fixture-secret|OIDC_|ARTIFACTS_(?!SIDECAR|ENDPOINTS)|PLATFORM_ADMIN/);
 });

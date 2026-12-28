@@ -2,7 +2,7 @@ use crate::{
     LIMIT, OWNER, builds, graph,
     queue::{self, Kind, Queue},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use object_store::ObjectStore;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
@@ -122,8 +122,20 @@ impl Job {
             // Authorization can change while the compiler runs.
             sqlx::query("SELECT id FROM documents WHERE owner_id=$1 AND kind='artifact' AND id=$2 FOR UPDATE")
                 .bind(OWNER).bind(self.artifact).execute(&mut *tx).await?;
-            if let Err(e) = self.resolve(&mut tx).await {
-                result = Err(e);
+            match self.resolve(&mut tx).await {
+                Err(e) => result = Err(e),
+                Ok(graph)
+                    if graph
+                        .modules
+                        .values()
+                        .any(|m| m.files.contains_key("artifact.json")) =>
+                {
+                    sqlx::query("UPDATE builds SET endpoint_abi=1 WHERE id=$1")
+                        .bind(self.id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Ok(_) => {}
             }
         }
         let (status, output, error) = match result {
@@ -193,13 +205,32 @@ impl Job {
             ),
         )
         .await?;
+        if graph.shell_id == "mcp-v1" {
+            let module = graph.modules.values().next().context("Missing manifest")?;
+            crate::endpoints::validate(&self.blobs, &module.files).await?;
+            let prefix = format!("builds/{}/{}/{}", self.digest, self.id, self.attempt);
+            self.blobs
+                .put(
+                    &format!("{prefix}/manifest.json").into(),
+                    b"[]".to_vec().into(),
+                )
+                .await?;
+            return Ok(Some(prefix));
+        }
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         fs::set_permissions(root, std::fs::Permissions::from_mode(0o755)).await?;
         fs::write(root.join("input.json"), serde_json::to_vec(&graph)?).await?;
         let mut size = 0;
         for (key, module) in graph.modules {
+            let server = module.files.contains_key("artifact.json");
+            if server {
+                crate::endpoints::validate(&self.blobs, &module.files).await?;
+            }
             for (path, hash) in module.files {
+                if server && crate::endpoints::private(&path) {
+                    continue;
+                }
                 ensure!(
                     path.split('/').all(|s| !matches!(s, "" | ".." | "."))
                         && crate::valid_hash(&hash),

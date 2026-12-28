@@ -119,6 +119,89 @@ fn delivery_failures_are_bounded() {
     assert_eq!(outcome(Some(201), 1), Outcome::Done("sent"));
 }
 
+const FIXTURE_ENDPOINT: &str = "https://fcm.googleapis.com/wp/fixture";
+
+pub(crate) async fn register_fixture(db: &PgPool, installation: Uuid) -> Result<()> {
+    let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
+    register(db, installation, json!({
+        "endpoint":FIXTURE_ENDPOINT,
+        "keys":{"p256dh":B64.encode(private.compute_public_key().unwrap()),"auth":B64.encode([7;16])}
+    })).await?;
+    Ok(())
+}
+
+pub(crate) async fn deliver_intent(db: &PgPool, id: Uuid, completed: bool) -> Result<()> {
+    let mut queue = Queue::fixture(Kind::Notifications).await?;
+    let dir = tempfile::tempdir()?;
+    let sender = Sender::load(&dir.path().join("vapid"), "mailto:admin@example.org".into())?;
+    if completed {
+        // Simulate publication before the transaction cancelling this delivery.
+        assert!(queue.pull(db).await?.is_none());
+        queue.duplicate(id).await?;
+    } else {
+        sqlx::query("ALTER TABLE artifact_consents RENAME TO unavailable_consents")
+            .execute(db)
+            .await?;
+        let result = next(
+            &mut queue,
+            db,
+            &sender,
+            crate::rules::permitted,
+            async |_| unreachable!("no dispatch while consent is unavailable"),
+        )
+        .await;
+        sqlx::query("ALTER TABLE unavailable_consents RENAME TO artifact_consents")
+            .execute(db)
+            .await?;
+        assert!(result.is_err());
+        let receipt: (String, i32) = sqlx::query_as(
+            "UPDATE notification_deliveries SET available_at=now(),dispatch_at=now()
+             WHERE id=$1 RETURNING status,attempts",
+        )
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+        assert_eq!(receipt, ("queued".into(), 0));
+    }
+    assert!(
+        next(
+            &mut queue,
+            db,
+            &sender,
+            crate::rules::permitted,
+            async |_| {
+                assert!(!completed);
+                Some(201)
+            }
+        )
+        .await?
+    );
+    queue.duplicate(id).await?;
+    assert!(
+        next(
+            &mut queue,
+            db,
+            &sender,
+            crate::rules::permitted,
+            async |_| unreachable!("duplicate")
+        )
+        .await?
+    );
+    let status =
+        sqlx::query_scalar::<_, String>("SELECT status FROM notification_deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(db)
+            .await?;
+    assert_eq!(status, if completed { "cancelled" } else { "sent" });
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("cookie", "__Host-artifacts-device=fixture".parse()?);
+    let device_claim = || claim(db, &headers, "https://todo.test", id, FIXTURE_ENDPOINT);
+    let expected = (!completed).then(|| json!({"title":"Todo","url":"/todos/demo"}));
+    assert_eq!(device_claim().await?, expected);
+    assert!(device_claim().await?.is_none());
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PUSH_FIXTURE_DATABASE_URL with pgmq and NATS_URL with JetStream"]
 async fn durable_queue() -> Result<()> {
@@ -127,12 +210,15 @@ async fn durable_queue() -> Result<()> {
     sqlx::raw_sql(
         "CREATE EXTENSION pgmq;
         SELECT pgmq.create('builds');
+        CREATE TABLE store_events(seq bigint,owner_id text,event jsonb,created_at timestamptz);
         CREATE TABLE builds(id uuid PRIMARY KEY, status text);
+        CREATE TABLE users(id text PRIMARY KEY,suspended boolean,revoked_at timestamptz);
+        CREATE TABLE artifact_consents(actor text,artifact_id uuid,decision text);
         CREATE TABLE installations(id uuid PRIMARY KEY,owner_id text,actor text,artifact_id uuid default gen_random_uuid(),
             origin text default 'https://app.test',secret bytea default sha256(convert_to('alice-device','UTF8')),
             paired boolean default true,expires_at timestamptz default now()+interval '1 day');
         CREATE TABLE notification_rules(installation_id uuid, id text, connection_id text,
-            definition jsonb, updated_at text default 'v1', PRIMARY KEY(installation_id,id));",
+            definition jsonb, updated_at text default 'v1',cursor text, PRIMARY KEY(installation_id,id));",
     )
     .execute(&db)
     .await?;
@@ -153,6 +239,9 @@ async fn durable_queue() -> Result<()> {
     sqlx::raw_sql(include_str!("../../migrations/0021_job_outbox.sql"))
         .execute(&db)
         .await?;
+    sqlx::raw_sql(include_str!("../../migrations/0022_intents.sql"))
+        .execute(&db)
+        .await?;
     let dir = tempfile::tempdir()?;
     let sender = Sender::load(&dir.path().join("vapid"), "mailto:admin@example.org".into())?;
     let installation = Uuid::new_v4();
@@ -165,11 +254,7 @@ async fn durable_queue() -> Result<()> {
         .bind(installation)
         .execute(&db)
         .await?;
-    let private = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()).unwrap();
-    access::as_actor("alice".into(),register(&db, installation, json!({
-        "endpoint":"https://fcm.googleapis.com/wp/fixture",
-        "keys":{"p256dh":B64.encode(private.compute_public_key().unwrap()),"auth":B64.encode([7;16])}
-    }))).await?;
+    access::as_actor("alice".into(), register_fixture(&db, installation)).await?;
     let payload = json!({"title":"Hello"});
     let allow = async |_: &PgPool, _: Uuid, _: &str| Ok(access::actor() == "alice");
     for _ in 0..2 {
@@ -251,9 +336,7 @@ async fn durable_queue() -> Result<()> {
     sqlx::query("UPDATE installations SET actor='alice'")
         .execute(&db)
         .await?;
-    sqlx::raw_sql("ALTER TABLE notification_rules ADD COLUMN cursor text;
-        CREATE TABLE store_events(seq bigint);
-        CREATE VIEW notification_authority AS SELECT r.*,r.updated_at AS generation,
+    sqlx::raw_sql("CREATE VIEW notification_authority AS SELECT r.*,r.updated_at AS generation,
             i.owner_id,false AS visible FROM notification_rules r JOIN installations i ON i.id=r.installation_id;
         INSERT INTO notification_rules SELECT installation_id,'second','remote','{}' FROM notification_rules;")
         .execute(&db).await?;
@@ -342,5 +425,21 @@ async fn durable_queue() -> Result<()> {
             .fetch_one(&db)
             .await?
     );
+    access::as_actor("alice".into(), register_fixture(&db, installation)).await?;
+    crate::rules::reconcile(&db).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM notification_rules WHERE paused='expired' AND cursor IS NULL"
+        )
+        .fetch_one(&db)
+        .await?,
+        2
+    );
+    let generation: String =
+        sqlx::query_scalar("SELECT updated_at FROM notification_rules WHERE id='rule'")
+            .fetch_one(&db)
+            .await?;
+    enqueue(&db, installation, "rule", &generation, "6", &payload).await?;
+    assert!(!next(&mut queue, &db, &sender, allow, async |_| unreachable!()).await?);
     Ok(())
 }

@@ -156,6 +156,16 @@ pub async fn resolve(
         .await?
         .flatten();
         let v: Version = serde_json::from_value(json.context("Artifact version not found")?)?;
+        if v.shell_id == "mcp-v1" {
+            ensure!(
+                graph.modules.is_empty()
+                    && v.imports.is_empty()
+                    && v.exports.is_empty()
+                    && v.entry == "artifact.json"
+                    && v.files.iter().all(|f| crate::endpoints::private(&f.path)),
+                "A headless server supports only artifact.json, server/ and skills/ files"
+            );
+        }
         if graph.modules.is_empty() {
             graph.shell_id = v.shell_id.clone();
         }
@@ -197,6 +207,7 @@ pub async fn resolve(
     hash.update(match graph.shell_id.as_str() {
         "solid-v0" => env!("solid-v0"),
         "svelte-v0" => env!("svelte-v0"),
+        "mcp-v1" => env!("solid-v0"),
         _ => anyhow::bail!("Select a supported shell before building"),
     });
     hash.update(serde_json::to_vec(&graph)?);

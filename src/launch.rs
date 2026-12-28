@@ -59,7 +59,9 @@ pub fn bindings(version: &Value) -> Result<Vec<Binding>, Status> {
                     .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
                 || !aliases.insert(b.alias.clone())
                 || !crate::bridge::valid_constraints(&b)
-                || (b.connection_id != "artifacts" && Uuid::parse_str(&b.connection_id).is_err())
+                || (b.connection_id != "artifacts"
+                    && !crate::endpoints::local(&b.connection_id)
+                    && Uuid::parse_str(&b.connection_id).is_err())
                 || b.operations
                     .iter()
                     .any(|v| *v == 0 || BridgeOperation::try_from(*v).is_err())
@@ -107,6 +109,7 @@ pub async fn open(
          FROM documents d JOIN origins o ON d.origin_id=o.id JOIN builds b ON b.artifact_id=d.id
          LEFT JOIN promotions p ON p.artifact_id=d.id
          WHERE d.owner_id=$1 AND d.kind='artifact' AND d.id=$2::text::uuid AND b.status='succeeded' AND b.output IS NOT NULL
+          AND b.shell_id <> 'mcp-v1'
           AND CASE WHEN $3::int IS NULL THEN b.id=p.active ELSE b.version=$3 END
          ORDER BY b.created_at DESC LIMIT 1 FOR SHARE OF d,o")
         .bind(OWNER).bind(req.id).bind(version).fetch_optional(&mut *tx).await.map_err(internal)?
@@ -120,6 +123,7 @@ pub async fn open(
     for b in &mut bindings {
         b.connection_id.clear();
         b.tools.clear();
+        b.constraints.clear();
         b.resource_prefixes.clear();
     }
     let (launch_id,seconds):(String,i64)=sqlx::query_as("INSERT INTO launches(owner_id,build_id,origin_id,actor,browser_session) VALUES ($1,$2,$3,$4,$5) RETURNING id::text,floor(extract(epoch from expires_at))::bigint")

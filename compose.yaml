@@ -60,6 +60,8 @@ services:
         <<: *s3
         DATABASE_URL: postgres://artifacts:artifacts@postgres/artifacts
         NATS_URL: nats://nats:4222
+        ARTIFACTS_SIDECAR: "1"
+        ARTIFACTS_ENDPOINTS: "1"
         AWS_ENDPOINT: http://garage:3900
       ARTIFACTS_ORIGIN: ${ARTIFACTS_ORIGIN:-http://localhost:${ARTIFACTS_PORT:-8080}}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
@@ -90,6 +92,23 @@ services:
     mem_limit: 1g
     cpus: 2
     pids_limit: 128
+  web-runtime: &runtime
+    build:
+      context: .
+      target: web-server
+    network_mode: service:web
+    command: ["runtime-sidecar"]
+    user: "65531:65531"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+  builder-runtime:
+    <<: *runtime
+    network_mode: service:builder
 
 volumes:
   jetstream:

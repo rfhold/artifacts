@@ -1,4 +1,4 @@
-use crate::{OWNER, access, bridge, events, internal, launch, push, rpc::Binding, stores};
+use crate::{OWNER, access, bridge, consent, events, internal, launch, push, rpc::Binding, stores};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -30,6 +30,65 @@ fn binding<'a>(bindings: &'a [Binding], p: &Value) -> Result<&'a Binding, Status
     Ok(b)
 }
 
+pub(crate) struct ApprovedInstallation {
+    pub tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    pub artifact: Uuid,
+    pub build: Uuid,
+    pub version: Value,
+    destinations: Value,
+}
+
+pub(crate) async fn approved_installation(
+    db: &PgPool,
+    installation: Uuid,
+    actor: &str,
+) -> Result<ApprovedInstallation, Status> {
+    const SNAPSHOT: &str = "SELECT d.id,b.id,d.body->'versions'->(b.version-1),a.manifest,
+            jsonb_build_array(a.trusted_owner,d.principal,b.actor,a.xmin::text)
+         FROM installations i JOIN users u ON u.id=i.actor AND NOT u.suspended
+         JOIN documents d ON d.owner_id=i.owner_id AND d.kind='artifact' AND d.id=i.artifact_id
+         JOIN promotions p ON p.artifact_id=d.id JOIN builds b ON b.id=p.active AND b.artifact_id=d.id AND b.status='succeeded'
+         JOIN artifact_consents a ON a.actor=i.actor AND a.artifact_id=d.id AND a.decision='approved'
+         WHERE i.id=$1 AND i.actor=$2 AND i.owner_id=$3 AND i.paired AND i.expires_at>now()
+             AND can_access(d.principal,d.acl,i.actor,'view')";
+    let denied = || Status::permission_denied("Review access to the current app version");
+    let snapshot: (Uuid, Uuid, Value, Value, Value) = sqlx::query_as(SNAPSHOT)
+        .bind(installation)
+        .bind(actor)
+        .bind(OWNER)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?
+        .ok_or_else(denied)?;
+    if snapshot.2["pwa"]["enabled"] != true
+        || !consent::approved_checked(db, actor, snapshot.0, &snapshot.2)
+            .await
+            .map_err(|_| Status::unavailable("Consent lookup unavailable"))?
+    {
+        return Err(denied());
+    }
+    // Consent needs a separate connection. Lock and compare the inputs afterwards.
+    let mut tx = db.begin().await.map_err(internal)?;
+    let locked = sqlx::query_as(&format!("{SNAPSHOT} FOR SHARE OF u,i,p,a,d,b"))
+        .bind(installation)
+        .bind(actor)
+        .bind(OWNER)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+    if locked.as_ref() != Some(&snapshot) {
+        return Err(denied());
+    }
+    let (artifact, build, version, manifest, _) = snapshot;
+    Ok(ApprovedInstallation {
+        tx,
+        artifact,
+        build,
+        version,
+        destinations: manifest["destinations"].clone(),
+    })
+}
+
 pub async fn manage(
     db: &PgPool,
     installation: Uuid,
@@ -53,9 +112,13 @@ pub async fn manage(
     }
     let id = p["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128);
     match action {
+        "intents" | "intents-approve" => {
+            return crate::intents::manage(db, installation, action, p).await;
+        }
         "list" => {
             let rows: Vec<Value> = sqlx::query_scalar(
-                "SELECT definition FROM notification_rules WHERE installation_id=$1 ORDER BY id",
+                "SELECT definition FROM notification_rules WHERE installation_id=$1
+                 AND paused IS DISTINCT FROM 'expired' ORDER BY id",
             )
             .bind(installation)
             .fetch_all(db)
@@ -70,7 +133,13 @@ pub async fn manage(
             sqlx::query("DELETE FROM notification_rules WHERE installation_id=$1 AND ($2::text IS NULL OR id=$2)").bind(installation).bind(id).execute(db).await.map_err(internal)?;
         }
         "proposal" | "subscribe" => {
-            let mut tx = db.begin().await.map_err(internal)?;
+            let ApprovedInstallation {
+                mut tx,
+                build,
+                version,
+                destinations,
+                ..
+            } = approved_installation(db, installation, &actor).await?;
             let approval: Option<(Value, Uuid, String, String, Option<Value>)> = if action
                 == "subscribe"
             {
@@ -94,27 +163,11 @@ pub async fn manage(
             {
                 return Err(invalid());
             }
-            let (version,manifest,build):(Value,Value,Uuid)=sqlx::query_as("SELECT d.body->'versions'->(b.version-1),a.manifest,b.id
-                FROM installations i JOIN documents d ON d.owner_id=i.owner_id AND d.kind='artifact' AND d.id=i.artifact_id
-                JOIN promotions pr ON pr.artifact_id=d.id JOIN builds b ON b.id=pr.active
-                JOIN artifact_consents a ON a.actor=i.actor AND a.artifact_id=d.id AND a.decision='approved'
-                WHERE i.id=$1 AND i.actor=$2 AND i.paired AND i.expires_at>now() AND can_access(d.principal,d.acl,i.actor,'view')
-                FOR SHARE OF pr,d,i,a").bind(installation).bind(&actor)
-                .fetch_optional(&mut *tx).await.map_err(internal)?.ok_or_else(invalid)?;
             let purpose = version["access"]["purposes"][&b.alias]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(invalid)?;
-            let mut declared = manifest;
-            let destinations = declared
-                .as_object_mut()
-                .ok_or_else(invalid)?
-                .remove("destinations")
-                .unwrap_or_default();
-            if declared != access::manifest(&version)
-                || binding(&launch::bindings(&version)?, &p)? != b
-                || version["pwa"]["enabled"] != true
-            {
+            if binding(&launch::bindings(&version)?, &p)? != b {
                 return Err(invalid());
             }
             let target: Option<Value> = if b.connection_id == "artifacts" {
@@ -200,6 +253,9 @@ fn incompatible(rule: &Value, version: &Value) -> Option<&'static str> {
 }
 
 fn pause(rule: &Value) -> Option<&'static str> {
+    if rule["paused"] == "expired" {
+        return Some("expired");
+    }
     if rule["visible"] != true {
         return Some("revoked");
     }
@@ -272,6 +328,9 @@ pub(crate) async fn status(State(db): State<PgPool>) -> Api {
     let mut warnings = std::collections::BTreeSet::new();
     for (origin, rule, enrolled) in rules {
         let message = match pause(&rule) {
+            Some("expired") => {
+                "This device's push subscription expired. Subscribe to this rule again."
+            }
             Some("removed") => "This version no longer supports a notification rule.",
             Some("review") => {
                 "Review the changed notification purpose or destination and subscribe again."
@@ -363,7 +422,7 @@ pub(crate) async fn reconcile(db: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn local(s: &str) -> bool {
+pub(crate) fn local(s: &str) -> bool {
     s.starts_with('/')
         && !s.starts_with("//")
         && !s.contains('\\')
@@ -448,6 +507,7 @@ async fn tick(db: &PgPool) -> anyhow::Result<()> {
 }
 
 pub async fn run(db: PgPool) {
+    tokio::spawn(crate::intents::run(db.clone()));
     let mut cleanup = tokio::time::interval(std::time::Duration::from_secs(600));
     loop {
         tokio::select! {

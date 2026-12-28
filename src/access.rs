@@ -126,6 +126,16 @@ pub async fn agent(State(db): State<PgPool>, req: Request, next: Next) -> Respon
 
 pub fn manifest(version: &Value) -> Value {
     let mut result = json!({"bindings":{},"publicAccess":version["access"]["publicAccess"]});
+    if crate::endpoints::declared(version) {
+        for file in version["files"].as_array().into_iter().flatten() {
+            if let Some(path) = file["path"]
+                .as_str()
+                .filter(|p| crate::endpoints::private(p))
+            {
+                result["server"][path] = file["data"]["sha256"].clone();
+            }
+        }
+    }
     if let Ok(bindings) = launch::bindings(version) {
         for mut b in bindings {
             b.operations.sort_unstable();

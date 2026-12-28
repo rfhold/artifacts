@@ -1,0 +1,118 @@
+{
+  "abi": 1,
+  "stores": {
+    "tasks": {
+      "alias": "artifacts",
+      "collection": "todos",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "operations": ["get", "find", "create", "update", "delete"]
+    }
+  },
+  "tools": [
+    {
+      "name": "create_task",
+      "description": "Create an open task. Supply a fresh opaque idempotencyKey per task and reuse it with the same title on retry.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "idempotencyKey": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$" }
+        },
+        "required": ["title", "idempotencyKey"],
+        "additionalProperties": false
+      },
+      "handler": "server/create.js"
+    },
+    {
+      "name": "list_tasks",
+      "description": "List accessible tasks. Follow nextCursor even on empty filtered pages.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "completed": { "type": "boolean" },
+          "cursor": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "handler": "server/list.js"
+    },
+    {
+      "name": "get_task",
+      "description": "Read one accessible task and its current revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string", "minLength": 1 } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "handler": "server/get.js"
+    },
+    {
+      "name": "update_task",
+      "description": "Rename a task or explicitly reopen it at the expected revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "expectedRevision": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "reopen": { "type": "boolean" }
+        },
+        "required": ["id", "expectedRevision"],
+        "additionalProperties": false
+      },
+      "handler": "server/update.js"
+    },
+    {
+      "name": "complete_task",
+      "description": "Complete an open task at its expected revision and emit task.completed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "expectedRevision": { "type": "string", "minLength": 1 }
+        },
+        "required": ["id", "expectedRevision"],
+        "additionalProperties": false
+      },
+      "handler": "server/complete.js"
+    },
+    {
+      "name": "delete_task",
+      "description": "Permanently delete the specified task at its expected revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "expectedRevision": { "type": "string", "minLength": 1 }
+        },
+        "required": ["id", "expectedRevision"],
+        "additionalProperties": false
+      },
+      "handler": "server/delete.js"
+    }
+  ],
+  "resources": [
+    { "name": "tasks", "uri": "todo://tasks", "handler": "server/list.js" },
+    { "name": "task", "uri": "todo://tasks/{id}", "handler": "server/get.js" }
+  ],
+  "events": [
+    { "name": "task.completed", "description": "A task was committed as complete. Refresh the task list.",
+      "schema": {"type":"object","properties":{"taskId":{"type":"string","minLength":1}},"required":["taskId"],"additionalProperties":false} }
+  ],
+  "prompts": [
+    {
+      "name": "plan_my_day",
+      "description": "Suggest a plan based on accessible open tasks.",
+      "arguments": [],
+      "handler": "server/plan.js"
+    }
+  ],
+  "skills": [
+    {
+      "name": "manage-tasks",
+      "description": "Use for Todo task lookup, daily plans, edits, completion, repeat tasks and personal reminders.",
+      "path": "skills/manage-tasks/SKILL.md"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 config:
+  artifacts:enableEndpoints: "true"
   kubernetes:context: pantheon
   artifacts:namespace: artifacts
   artifacts:hostname: artifacts.holdenitdown.net

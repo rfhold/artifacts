@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
+mod guest;
 mod policy;
 mod records;
 use crate::access::{actor, store_io};
@@ -63,7 +64,11 @@ fn page<T>(
     let limit = if limit == 0 { 100 } else { limit.min(1000) } as usize;
     let next = if rows.len() > limit {
         rows.truncate(limit);
-        URL_SAFE_NO_PAD.encode(key(&rows[limit - 1]))
+        let last = key(&rows[limit - 1]);
+        if guest::active() && last.len() > guest::IPC / 4 * 3 {
+            return Err(guest::oversized());
+        }
+        URL_SAFE_NO_PAD.encode(last)
     } else {
         String::new()
     };
@@ -149,15 +154,30 @@ impl Snapshot {
     }
 
     async fn save(&mut self, storage: &Storage, remove: bool) -> Result<()> {
+        let json = if remove {
+            None
+        } else {
+            let json = serde_json::to_string(&self.body).map_err(internal)?;
+            if guest::active() {
+                // Check the same JSONB representation as load before committing a write.
+                if json.len() > guest::SNAPSHOT as usize
+                    || sqlx::query_scalar::<_, i32>("SELECT octet_length($1::text::jsonb::text)")
+                        .bind(&json)
+                        .fetch_one(&storage.db)
+                        .await
+                        .map_err(internal)?
+                        > guest::SNAPSHOT
+                {
+                    return Err(guest::oversized());
+                }
+            }
+            Some(json)
+        };
         self.revision = store_io(storage.write_document(Request::new(WriteDocumentRequest {
             id: self.id.clone(),
             kind: DocumentKind::Store as i32,
             expected_revision: self.revision,
-            json: if remove {
-                None
-            } else {
-                Some(serde_json::to_string(&self.body).map_err(internal)?)
-            },
+            json,
         })))
         .await?
         .into_inner()
@@ -240,11 +260,26 @@ impl Body {
 impl Service {
     async fn load(&self, id: &str) -> Result<Snapshot> {
         let actor = actor();
-        let (revision,body,principal,acl,admin):(i32,Value,String,Value,bool)=sqlx::query_as("SELECT revision,body,principal,acl,can_access(principal,acl,$3,'admin') FROM documents WHERE owner_id=$1 AND kind='store' AND id=$2")
-            .bind(OWNER).bind(Uuid::parse_str(id).map_err(invalid)?).bind(&actor)
-            .fetch_optional(&self.0.db).await.map_err(internal)?
+        let (revision, body, principal, acl, admin) =
+            sqlx::query_as::<_, (i32, Option<Value>, String, Option<Value>, bool)>(
+                "SELECT revision,
+                    CASE WHEN $4::int IS NULL THEN body WHEN octet_length(body::text) <= $4 THEN body END,
+                    principal,
+                    CASE WHEN $4::int IS NULL THEN acl WHEN octet_length(acl::text) <= $4 THEN acl END,
+                    can_access(principal,acl,$3,'admin')
+                 FROM documents WHERE owner_id=$1 AND kind='store' AND id=$2",
+            )
+            .bind(OWNER)
+            .bind(Uuid::parse_str(id).map_err(invalid)?)
+            .bind(&actor)
+            .bind(guest::active().then_some(guest::SNAPSHOT))
+            .fetch_optional(&self.0.db)
+            .await
+            .map_err(internal)?
             .ok_or_else(denied)?;
+        let acl = acl.ok_or_else(denied)?;
         let mut policy = Policy::new(&actor, Some(&principal), &acl, admin)?;
+        let body = body.ok_or_else(guest::oversized)?;
         policy.load_audience(&self.0.db).await?;
         let mut doc = Snapshot::decode((id.to_string(), revision, body))?;
         doc.body.policy = policy;
@@ -260,6 +295,12 @@ impl Service {
     }
 
     async fn info(&self, id: &str, item: &Item) -> Result<ObjectInfo> {
+        let content_type = item.data["type"].as_str().unwrap_or_default();
+        if guest::active()
+            && item.path.len() + content_type.len() + item.revision.len() > guest::IPC
+        {
+            return Err(guest::oversized());
+        }
         let (size, updated_at) = match (
             item.extra.get("size").and_then(Value::as_u64),
             item.extra.get("updatedAt").and_then(Value::as_str),
@@ -299,7 +340,7 @@ impl Service {
                 store_id: id.into(),
                 key: item.path.clone(),
             }),
-            content_type: item.data["type"].as_str().unwrap_or_default().into(),
+            content_type: content_type.into(),
             size,
             revision: item.revision.clone(),
             updated_at: Some(updated_at),
@@ -395,8 +436,12 @@ impl StoreService for Service {
         let req = req.into_inner();
         let body = self.load(&req.store_id).await?.body;
         let path = records::path(&body.relational()?, required(req.key)?)?;
+        let item = body.readable(&path)?;
+        if guest::active() {
+            guest::Budget::reply().record(item)?;
+        }
         Ok(Response::new(GetRecordResponse {
-            record: Some(body.readable(&path)?.record()?),
+            record: Some(item.record()?),
         }))
     }
 
@@ -444,9 +489,17 @@ impl StoreService for Service {
             .collect();
         items.sort_by_key(|i| &i.path);
         let (items, next_cursor) = page(items, &req.cursor, req.limit, |i| &i.path)?;
+        let mut budget = guest::active().then(guest::Budget::reply);
+        if let Some(budget) = &mut budget {
+            budget.page(items.len(), &next_cursor)?;
+        }
         let mut objects = Vec::new();
         for item in items {
-            objects.push(self.info(&doc.id, item).await?)
+            let info = self.info(&doc.id, item).await?;
+            if let Some(budget) = &mut budget {
+                budget.object(&info)?;
+            }
+            objects.push(info)
         }
         Ok(Response::new(ListObjectsResponse {
             objects,
@@ -466,12 +519,17 @@ impl StoreService for Service {
             check_revision(Some(&item.revision), Some(&revision))?
         }
         let object = self.info(&doc.id, item).await?;
-        let data = store_io(self.0.get_blob(Request::new(GetBlobRequest {
-            sha256: required(item.data["sha256"].as_str())?.into(),
-        })))
-        .await?
-        .into_inner()
-        .data;
+        let hash = required(item.data["sha256"].as_str())?;
+        let data = if guest::active() {
+            guest::blob(&self.0, hash, &object).await?
+        } else {
+            store_io(self.0.get_blob(Request::new(GetBlobRequest {
+                sha256: hash.into(),
+            })))
+            .await?
+            .into_inner()
+            .data
+        };
         Ok(Response::new(ReadObjectResponse {
             object: Some(object),
             data,
