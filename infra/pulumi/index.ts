@@ -159,7 +159,6 @@ const webEnv: k8s.types.input.core.v1.EnvVar[] = [
 ];
 
 const selector = (component: string) => ({ ...labels, "app.kubernetes.io/component": component });
-const builderOnly = config.getBoolean("builderOnly") ?? false;
 for (const component of ["web", "builder"]) {
   const web = component === "web";
   const name = web ? "artifacts" : "artifacts-builder";
@@ -167,7 +166,7 @@ for (const component of ["web", "builder"]) {
   new k8s.apps.v1.Deployment(name, {
     metadata: metadata(name),
     spec: {
-      replicas: web && builderOnly ? 0 : 1,
+      replicas: 1,
       strategy: { type: "Recreate" },
       selector: { matchLabels: podLabels },
       template: {

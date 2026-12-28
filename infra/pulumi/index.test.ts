@@ -41,7 +41,7 @@ SUFIXTURE
   const image = `example.test/image@sha256:${"0".repeat(64)}`;
   pulumi.runtime.setAllConfig(Object.fromEntries(Object.entries({
     hostname: "app.example.test", authentikBaseUrl: "https://id.test/", slug: "demo", platformAdminSubject: "fixture-admin",
-    namespace: "demo", storageClass: "test", s3Endpoint: "https://bucket.test", protectData: "true", builderOnly: "true",
+    namespace: "demo", storageClass: "test", s3Endpoint: "https://bucket.test", protectData: "true",
     bucketStorageClass: "test", databaseStorageSize: "1Gi", image, workerImage: image, postgresImage: image,
   }).map(([key, value]) => [`artifacts:${key}`, value])));
   await pulumi.runtime.setMocks({
@@ -65,7 +65,7 @@ SUFIXTURE
   });
   const env = (name: string) => resources.get(`kubernetes:apps/v1:Deployment:${name}`)!.spec.template.spec.containers[0].env;
   const web = env("artifacts");
-  expect(resources.get("kubernetes:apps/v1:Deployment:artifacts")!.spec.replicas).toBe(0);
+  expect(resources.get("kubernetes:apps/v1:Deployment:artifacts")!.spec.replicas).toBe(1);
   expect(resources.get("kubernetes:apps/v1:Deployment:artifacts-builder")!.spec.replicas).toBe(1);
   const db = resources.get("kubernetes:postgresql.cnpg.io/v1:Cluster:artifacts-postgres")!.spec;
   expect(db).toMatchObject({ postgresUID: 26, postgresGID: 102, backup: {

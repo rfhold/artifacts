@@ -1,5 +1,4 @@
 config:
-  artifacts:builderOnly: "true"
   kubernetes:context: pantheon
   artifacts:namespace: artifacts
   artifacts:hostname: artifacts.holdenitdown.net

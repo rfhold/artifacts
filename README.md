@@ -15,7 +15,7 @@ configuration origin if you change it. Use HTTPS outside loopback.
 
 Before upgrading an existing PGMQ installation, drain the old queues with
 the previous release and stop its processes. Migration 0020 blocks while
-legacy build messages or unfinished builds remain. See [cutover](infra/rollout.md).
+legacy build messages or unfinished builds remain.
 
 ```sh
 docker compose up -d --build
@@ -690,8 +690,8 @@ to build amd64 and arm64 images for the web server, isolated builder and
 CloudNativePG 18 with Barman and the legacy PGMQ extension. The shared manifest tasks pass three digests
 to `service-pulumi-up-v1` for the existing `artifacts` project, `prod` stack.
 There is no preview stack or test stage. Run checks locally before pushing.
-Follow the [database recovery and queue cutover runbook](infra/rollout.md)
-before deploying this upgrade. Run `bash infra/check-restore.sh` to test a
+See [database recovery and JetStream operations](infra/rollout.md).
+Run `bash infra/check-restore.sh` to test a
 base backup and point-in-time recovery against disposable local Garage storage.
 
 The [Pulumi program](infra/pulumi/index.ts) uses the Pantheon `ingress/default-gateway`.
