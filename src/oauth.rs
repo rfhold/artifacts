@@ -851,7 +851,7 @@ mod tests {
             .execute(&db).await?;
         sqlx::query("INSERT INTO pg_temp.documents(owner_id,kind,id,principal,body) VALUES($1,'connection',$2,'alice',$3)")
             .bind(OWNER).bind(id).bind(serde_json::json!({"auth":"dcr","endpoint":"https://example.org/mcp",
-                "displayName":"fixture","requestedScopes":["read"]})).execute(&db).await?;
+                "displayName":"fixture","forceDcr":true,"requestedScopes":["read"]})).execute(&db).await?;
         sqlx::query(
             "INSERT INTO pg_temp.connection_oauth(owner_id,connection_id,actor,secrets,status)
                      VALUES($1,$2,'alice',$3,'authorized')",
@@ -877,7 +877,24 @@ mod tests {
             sqlx::query("UPDATE pg_temp.connection_oauth SET status='authorized',grant_id=gen_random_uuid()")
                 .execute(&db).await?;
             assert!(lease.check().await.is_err());
-            service.credentials(&id).await?.2.check().await?;
+            let mut pinned = service.clone();
+            let connection=uuid(&id)?;
+            Arc::make_mut(&mut pinned.pins).insert(connection, URL_SAFE_NO_PAD.encode(Sha256::digest("https://example.org/mcp\nclient")));
+            let fresh=pinned.credentials(&id).await?.2;
+            fresh.check().await?;
+            pinned.disconnect_o_auth(Request::new(DisconnectOAuthRequest{connection_id:id.clone()})).await?;
+            assert!(fresh.check().await.is_err());
+            assert!(pinned.credentials(&id).await.is_err());
+            let (tx, remote, existing)=pinned.lock(connection,"alice",Some("expired"),None).await?;
+            let mut registration=existing.unwrap().0;
+            tx.commit().await?;
+            assert!(registration.grant.is_none());
+            pinned.check_pin(connection,&remote,Some(&registration.client))?;
+            registration.grant=secrets.grant;
+            registration.client.client_id="replacement".into();
+            sqlx::query("UPDATE pg_temp.connection_oauth SET status='authorized', secrets=$1")
+                .bind(pinned.seal(connection,"alice",&registration)?).execute(&db).await?;
+            assert!(pinned.credentials(&id).await.is_err());
             Ok(())
         }).await
     }
