@@ -1,7 +1,8 @@
 # Artifacts production operations
 
-Pushes to `main` deploy the web, builder and database images to the
-Pantheon `artifacts` namespace through the `prod` stack.
+Pushes to `main` publish the web, builder and database images together.
+After cutover, Homelab verifies `published-images` and deploys the `prod` stack to the Pantheon `artifacts` namespace.
+Check deployment status separately from publication.
 
 ## PostgreSQL recovery
 
@@ -32,7 +33,7 @@ of the database, roles, object data and `artifacts-keys` before recovery.
 
 The homelab Pantheon stacks provision the `rfhold/artifacts` production
 account in `nats:accounts` and its binding in `tekton:natsRepositories`.
-Tekton supplies `PULUMI_NATS_CREDENTIALS`. Both processes connect to
+The Homelab deployment runner supplies `PULUMI_NATS_CREDENTIALS`. Both processes connect to
 `nats.nats.svc.cluster.local:4222` using `/etc/nats/nats.creds`.
 
 The default subjects `artifacts.builds.v1` and `artifacts.notifications.v1`
