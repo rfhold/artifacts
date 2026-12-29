@@ -1,6 +1,6 @@
-import { mcp, recall, remember } from 'shell:bridge'
+import { keep, kept, mcp, recall, remember } from 'shell:bridge'
 import { clamp } from 'shell:dots'
-import { inventory, nameOf } from './smarthome.js'
+import { ago, inventory, nameOf } from './smarthome.js'
 
 export const WARM = '#ffe0b0'
 // Lamps report every step of a fade, so ignore reports right after a command.
@@ -26,7 +26,8 @@ export function createStore(config) {
   const lamp = id => ({ id, entity: house[id], name: '', level: 0, shown: 0, last: 70, color: WARM, known: false, gone: false, can: false, dim: false })
   const rooms = ROOMS.map(({ lamps, ...room }) => ({ ...room, lights: lamps.filter(id => house[id]).map(lamp) }))
   const s = {
-    ready: false, rooms, lights: rooms.flatMap(r => r.lights),
+    // While `old` is set, the page shows how the house was then and changes nothing.
+    ready: false, old: 0, rooms, lights: rooms.flatMap(r => r.lights),
     zones: [['up', 'Upstairs'], ['down', 'Downstairs']].filter(([id]) => house[id]).map(([id, name]) => ({ id, name, entity: house[id], now: null, to: 70, lo: 60, hi: 80, step: 1, off: false, can: false })),
     locks: [['front', 'Front door'], ['back', 'Back door']].filter(([id]) => house[id]).map(([id, name]) => ({ id, name, entity: house[id], shut: true, state: '', can: false })),
     charger: { entity: house.charger, on: false, can: false, watts: null, charging: false },
@@ -66,6 +67,7 @@ export function createStore(config) {
       s.emit()
     },
     lock(d, shut) {
+      if (s.old) return s.toast('Still connecting')
       if (!d.can) return s.toast('This app can show the locks but not turn them')
       d.state = shut ? 'locking' : 'unlocking'
       send(d.entity, [[shut ? 'lock_lock' : 'lock_unlock']])
@@ -206,12 +208,25 @@ export function createStore(config) {
         learn()
       } while (again)
       s.ready = true
+      s.old = 0
+      keep({ at: Date.now(), rows: s.rows().map(({ actions, ...row }) => row) })
       s.status(s.lights.length ? '' : 'Home needs its devices in its settings')
       s.emit()
       if (!live) void follow()
     } catch (error) {
-      if (!life.signal.aborted) s.status(error.message === 'Unbound' ? 'Connect SmartHome in Artifacts' : 'Can’t reach the house')
+      if (!life.signal.aborted) s.status(error.message === 'Unbound' ? 'Connect SmartHome in Artifacts' : `Can’t reach the house${s.old ? `, as of ${ago(s.old)}` : ''}`)
     }
+  }
+  /* The next open starts with the house as it was. Without actions, none of it can be switched. */
+  async function restore() {
+    const last = await kept()
+    if (s.ready || !Array.isArray(last?.rows) || !(Date.now() - last.at < 864e5)) return
+    for (const row of last.rows) { rows.set(row.entity_id, { ...row, actions: {} }); apply(row.entity_id) }
+    derive()
+    s.ready = true
+    s.old = last.at
+    s.status(`As of ${ago(last.at)}, connecting`)
+    s.emit()
   }
   function refresh() {
     if (life.signal.aborted || document.hidden) return
@@ -256,6 +271,7 @@ export function createStore(config) {
     document.addEventListener('visibilitychange', wake)
     const poll = setInterval(refresh, 30000)
     life.signal.addEventListener('abort', () => { clearInterval(poll); clearTimeout(settling); document.removeEventListener('visibilitychange', wake) })
+    restore().catch(() => {})
     recall('scenes').then(saved => {
       for (const [id, set] of Object.entries(JSON.parse(saved ?? '{}'))) if (!learned.has(id)) learned.set(id, set)
       for (const scene of s.scenes) scene.set ??= learned.get(scene.entity)

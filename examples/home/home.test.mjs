@@ -181,9 +181,10 @@ function host() {
     if (event.data.type !== 'bridge.ready') return
     const { port1, port2 } = new MessageChannel()
     const memory = JSON.parse(sessionStorage.memory ?? '{}')
-    event.source.postMessage({ type: 'bridge.initialize', servers: ['home'], memory }, '*', [port2])
+    event.source.postMessage({ type: 'bridge.initialize', servers: ['home'], memory, kept: sessionStorage.kept }, '*', [port2])
     port1.onmessage = async ({ data }) => {
       if (data.type === 'memory.set') sessionStorage.memory = JSON.stringify(Object.assign(memory, { [data.key]: data.value }))
+      if (data.type === 'memory.keep') sessionStorage.kept = data.value
       if (data.type !== 'request') return
       const { id } = data
       try {
@@ -219,7 +220,7 @@ test('every view works the live house without confirmations', { skip: !process.e
   })
 
   const rows = new Map(), calls = []
-  let broken = false
+  let broken = false, waking = Promise.resolve()
   const put = (id, state, extra) => rows.set(id, { ...rows.get(id), entity_id: id, state, availability: state === 'unavailable' ? 'unavailable' : 'available', last_updated: new Date().toISOString(), ...extra })
   const dims = { 'light.turn_on': { field: 'brightness_pct', min: 1, max: 100, step: 1 }, 'light.turn_off': {} }
   const lights = { ceiling: 0, table: 80, floor: 75, reading: 0, couch: 45, kitchen: 60, printer: 90, yard: 0 }
@@ -237,6 +238,7 @@ test('every view works the live house without confirmations', { skip: !process.e
   put('scene.sleep', '2026-01-02T00:00:00Z', { friendly_name: 'Sleep', actions: { 'scene.activate': {} } })
   let list = { owner: 'home_assistant', entity_id: 'todo.house', revision: 'A'.repeat(43), actions: { 'todo.add_item': {}, 'todo.complete_item': {} }, items: [{ uid: 'a', summary: 'Change the filter', status: 'needs_action' }] }
   await page.exposeFunction('request', async data => {
+    await waking
     const params = JSON.parse(data.paramsJson)
     if (data.stream) {
       assert.deepEqual(params, { name: 'entity.state.changed', arguments: { entity_ids: [...rows.keys()].sort() } })
@@ -363,5 +365,22 @@ test('every view works the live house without confirmations', { skip: !process.e
   await page.setViewportSize({ width: 1440, height: 900 })
   await control('button', 'House').click()
   await shot('wide')
+
+  // Until the house answers, the page shows how it was and switches nothing
+  let wake
+  waking = new Promise(resolve => { wake = resolve })
+  const before = calls.length
+  await page.reload()
+  await ui.getByText(/^As of .*connecting/).waitFor()
+  await shot('kept')
+  await control('button', /^Back door/).click()
+  await ui.getByText('Still connecting').waitFor()
+  await control('button', /^Bedroom/).press('Enter')
+  await page.waitForTimeout(600)
+  assert.equal(calls.length, before)
+  wake()
+  await until('live', async () => !await ui.getByText(/^As of/).count())
+  await control('button', /^Bedroom/).press('Enter')
+  await until('switched', () => calls.length > before)
   assert.deepEqual(errors, [])
 })

@@ -1,4 +1,4 @@
-import { mcp } from 'shell:bridge'
+import { keep, kept, mcp } from 'shell:bridge'
 import { readParts, splitParts } from 'shell:geometry'
 import { navigation } from 'shell:navigation'
 import { session } from 'shell:session'
@@ -124,12 +124,21 @@ export function createStore() {
         }
       } while (again)
       s.ready = true
+      keep({ models: s.models })
       s.status(s.busy?.state === 'building' ? `Building ${s.model(s.busy.model_id)?.name ?? F.label(s.busy.model_id)}` : '')
       s.emit()
       if (!live) void listen()
     } catch (error) {
       if (!life.signal.aborted) s.status(error.message === 'Unbound' ? 'Connect Faktory in Artifacts' : 'Can’t reach Faktory')
     }
+  }
+  /* The next open starts with the shelf as it was. */
+  async function restore() {
+    const last = await kept()
+    if (s.ready || !last?.models?.length) return
+    s.models = last.models
+    s.ready = true
+    s.emit()
   }
   function refresh() {
     if (life.signal.aborted || document.hidden) return
@@ -178,6 +187,7 @@ export function createStore() {
     })
     const poll = setInterval(refresh, 20000)
     life.signal.addEventListener('abort', () => { clearInterval(poll); clearTimeout(soon); off(); unlink(); document.removeEventListener('visibilitychange', wake) })
+    restore().catch(() => {})
     void refresh()
   }
   return Object.assign(s, { refresh })

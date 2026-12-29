@@ -167,14 +167,14 @@ export function wall(app, s) {
   app.classList.add('fs')
   const { sub, title } = head(app), wall = el('<div class="fs-wall"></div>', app)
 
-  /* Pictures load one at a time, and only for tiles on screen. */
+  /* A few pictures load at a time, and only for tiles on screen. */
   const queue = []
-  let loading = false
+  let loading = 0
   async function next() {
-    if (loading) return
-    loading = true
+    if (loading > 2) return
+    loading++
     while (queue.length && app.isConnected) await queue.shift()()
-    loading = false
+    loading--
   }
   const seen = new IntersectionObserver(list => { for (const e of list) if (e.isIntersecting) { e.target.near = true; load(e.target) } })
   function load(tile) {

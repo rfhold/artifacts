@@ -1,4 +1,4 @@
-import { mcp } from 'shell:bridge'
+import { keep, kept, mcp } from 'shell:bridge'
 import { causes, owner, silences, trouble } from './causes.js'
 import { cap } from './words.js'
 
@@ -24,13 +24,15 @@ export function createStore() {
   const naps = new Map(), restarts = new Map(), failed = new Set(), due = {}
   let alerts = [], ends = new Map(), clusters, waiting, live, timer
   const s = {
-    ready: false, nodes: [], bad: [], causes: [], focus: null,
+    // While `old` is set, the page shows how things were then and changes nothing.
+    ready: false, old: 0, nodes: [], bad: [], causes: [], focus: null,
     toast: () => {}, status: () => {},
     on(f) { subs.add(f); return () => subs.delete(f) },
     emit: () => subs.forEach(f => f()),
     pods: () => [...pods.values()],
     restarting: w => !!w && restarts.get(id(w)) > Date.now(),
     restart(w) {
+      if (s.old) return s.toast('Still connecting')
       restarts.set(id(w), Date.now() + RESTART)
       later(`Restarting ${w.name}`, async () => {
         try {
@@ -46,6 +48,7 @@ export function createStore() {
     },
     /* Grafana cannot be asked to end a silence early, so nothing is sent until Undo has gone. */
     snooze(cause, hours, text) {
+      if (s.old) return s.toast('Still connecting')
       const was = naps.get(cause.key), until = Date.now() + hours * 36e5
       if (was?.sent || !was && cause.until > Date.now()) if (until < cause.until) return s.toast(`This ends by itself in ${text(cause.until)}`)
       if (!hours) return drop(cause.key)
@@ -137,6 +140,7 @@ export function createStore() {
     for (const { metric, values } of result) {
       const n = machine(metric.cluster ?? '', metric.instance), line = Array(POINTS).fill(null)
       for (const { timestamp, value } of values) line[Math.round((Date.parse(timestamp) - start) / STEP)] = +value
+      n.old = false
       n[kind] = line
       n.now[kind] = line.at(-1) ?? null
     }
@@ -185,12 +189,44 @@ export function createStore() {
         try { await load(); failed.delete(name) } catch { failed.add(name) }
         due[name] = Date.now() + (failed.has(name) ? 1e4 : pace)
         if (life.signal.aborted) return
-        s.ready ||= ['alerts', 'pods', 'memory', 'cpu'].every(v => due[v] < Infinity && !failed.has(v))
+        const all = ['alerts', 'pods', 'memory', 'cpu'].every(v => due[v] < Infinity && !failed.has(v))
+        s.ready ||= all
+        if (all && s.old) arrive()
         derive()
       }
     }))
-    s.status(!failed.size ? s.ready ? '' : 'Connecting' : failed.size === Object.keys(SOURCES).length ? 'Can’t reach Homelab' : `No news on ${[...new Set([...failed].map(v => ({ busy: 'disks', health: 'Ceph', ceph: 'Ceph', osds: 'Ceph', cpu: 'CPU' })[v] ?? v))].join(', ')}`)
+    if (s.ready && !s.old) save()
+    s.status(!failed.size ? s.ready && !s.old ? '' : 'Connecting' : failed.size === Object.keys(SOURCES).length ? 'Can’t reach Homelab' : `No news on ${[...new Set([...failed].map(v => ({ busy: 'disks', health: 'Ceph', ceph: 'Ceph', osds: 'Ceph', cpu: 'CPU' })[v] ?? v))].join(', ')}`)
     if (!live) void follow()
+  }
+  /* The next open starts with the last readings. */
+  function save() {
+    const few = line => line.map(v => v === null ? v : Math.round(v * 10) / 10)
+    keep({
+      at: Date.now(), alerts, clusters, readings, ends: [...ends],
+      pods: [...pods.values()].map(({ by, work, bad, machine, ...row }) => row),
+      nodes: [...nodes.values()].map(({ cluster, name, memory, cpu, now }) => ({ cluster, name, memory: few(memory), cpu: few(cpu), now })),
+    })
+  }
+  async function restore() {
+    const last = await kept()
+    if (s.ready || !last?.nodes || !(Date.now() - last.at < 864e5)) return
+    // What has already arrived is newer.
+    const here = name => due[name] < Infinity && !failed.has(name)
+    if (!here('alerts')) { alerts = last.alerts; ends = new Map(last.ends) }
+    if (!here('pods')) for (const p of last.pods) pods.set(p.uid, p)
+    for (const { cluster, name, ...rest } of last.nodes) if (!nodes.has(`${cluster}/${name}`)) Object.assign(machine(cluster, name), rest, { old: true })
+    for (const name in last.readings) readings[name] ??= last.readings[name]
+    clusters ??= last.clusters
+    s.old = last.at
+    s.ready = true
+    derive()
+  }
+  function arrive() {
+    s.old = 0
+    for (const [key, n] of nodes) if (n.old) nodes.delete(key)
+    // The list of clusters may have changed since.
+    clusters = undefined
   }
   function soon(ms, name) {
     due[name] = Math.min(due[name] ?? 0, Date.now() + ms)
@@ -227,6 +263,7 @@ export function createStore() {
     addEventListener('pagehide', flush)
     const poll = setInterval(round, 5000)
     life.signal.addEventListener('abort', () => { clearInterval(poll); clearTimeout(timer); document.removeEventListener('visibilitychange', wake); removeEventListener('pagehide', flush) })
+    restore().catch(() => {})
     void round()
   }
   return s

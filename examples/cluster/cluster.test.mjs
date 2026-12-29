@@ -91,9 +91,10 @@ function host() {
     if (event.data.type !== 'bridge.ready') return
     const { port1, port2 } = new MessageChannel()
     const memory = JSON.parse(sessionStorage.memory ?? '{}')
-    event.source.postMessage({ type: 'bridge.initialize', servers: ['homelab'], memory }, '*', [port2])
+    event.source.postMessage({ type: 'bridge.initialize', servers: ['homelab'], memory, kept: sessionStorage.kept }, '*', [port2])
     port1.onmessage = async ({ data }) => {
       if (data.type === 'memory.set') sessionStorage.memory = JSON.stringify(Object.assign(memory, { [data.key]: data.value }))
+      if (data.type === 'memory.keep') sessionStorage.kept = data.value
       if (data.type !== 'request') return
       const { id } = data
       try {
@@ -142,10 +143,11 @@ test('every view works on live readings, and Undo stops an action before it is s
 
   // Real answers can stand in for the made-up ones: { uri or query: response }.
   const real = process.env.CLUSTER_DATA && JSON.parse(await readFile(process.env.CLUSTER_DATA, 'utf8'))
-  let alerts = ALERTS, pods = PODS, broken = false
+  let alerts = ALERTS, pods = PODS, broken = false, waking = Promise.resolve()
   const calls = [], silenced = []
   const reply = v => ({ contents: [{ text: JSON.stringify(v) }] })
   await page.exposeFunction('request', async data => {
+    await waking
     const params = JSON.parse(data.paramsJson)
     if (data.stream) { assert.deepEqual(params, { name: 'status.changed', arguments: {} }); return true }
     if (data.method === 'resources/read') {
@@ -280,5 +282,22 @@ test('every view works on live readings, and Undo stops an action before it is s
   route = '/alerts/fresh'
   await page.reload()
   await ui.getByText('One disk alert, but no reading of how full the disks are.').waitFor()
+
+  // Until Homelab answers, the page shows the last readings and changes nothing
+  await until('kept', () => page.evaluate(() => sessionStorage.kept?.includes('fresh')))
+  let wake
+  waking = new Promise(resolve => { wake = resolve })
+  route = '/'
+  const before = calls.length
+  await page.reload()
+  await control('button', 'Scope').click()
+  await ui.getByText('fir is running out of space').click()
+  await ui.getByText('Connecting', { exact: true }).waitFor()
+  await shot('kept')
+  await ui.getByRole('slider', { name: /^Snooze/ }).first().press('ArrowRight')
+  await ui.getByText('Still connecting').waitFor()
+  assert.equal(calls.length, before)
+  wake()
+  await until('live', async () => !await ui.getByText('Connecting', { exact: true }).count())
   assert.deepEqual(errors, [])
 })
