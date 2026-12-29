@@ -16,20 +16,30 @@ syncAccount()
 window.addEventListener('popstate', syncAccount)
 window.addEventListener('hashchange', syncAccount)
 const defaultTitle = document.title
+function retitle(title) {
+  document.title = title.trim().slice(0, 512) || defaultTitle
+  link?.moved()
+}
+if (typeof window.__artifactTitle === 'string') retitle(window.__artifactTitle)
 window.addEventListener('message', event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null' ||
       event.data?.type !== 'artifact.title' || typeof event.data.title !== 'string') return
-  document.title = event.data.title.trim().slice(0, 512) || defaultTitle
-  link?.moved()
+  retitle(event.data.title)
 })
-const url = new URL(location.href)
 const buildId = window.__artifactBuild
-url.searchParams.set('__build', buildId)
-url.searchParams.set('__frame', window.__artifactFrame)
 window.__artifactBuild = `${buildId}.${window.__artifactDevice}`
 const jobs = new Map()
+// What an update must not interrupt.
+const using = { dirty: false, typing: false, calls: 0, last: Date.now() }
+window.addEventListener('message', ({ source, origin, data }) => {
+  if (source !== frame.contentWindow || origin !== 'null' || data?.type !== 'artifact.active') return
+  using.last = Date.now()
+  using.typing = data.typing === true
+})
+const quiet = () => !using.dirty && !using.typing && !using.calls && (document.hidden || Date.now() - using.last > 30_000)
 const device = {
-  ...(window.__deviceFeatures && { ...notifications, subscribe, intent, disconnect }),
+  ...(window.__deviceFeatures && { ...notifications, subscribe, intent,
+    disconnect: () => disconnect().finally(() => forget('')) }),
   'session.send': sendMessage,
 }
 
@@ -104,38 +114,62 @@ function memory(change) {
   if (Object.keys(next).length <= 32) localStorage.setItem('artifact.memory', JSON.stringify(next))
 }
 
+// The last data an app showed, for its next open. Another session or build never sees it.
+const KEPT = 'artifact.kept.'
+function forget(except) {
+  try {
+    for (const key of Object.keys(localStorage)) if (key.startsWith(KEPT) && key !== except) localStorage.removeItem(key)
+  } catch { /* Storage can be blocked. */ }
+}
+function snapshot(value) {
+  const key = `${KEPT}${window.__artifactBuild}`
+  try {
+    if (value === undefined) {
+      forget(key)
+      return localStorage.getItem(key)
+    }
+    if (typeof value === 'string' && value.length <= 1_000_000) localStorage.setItem(key, value)
+    else localStorage.removeItem(key)
+  } catch { /* Storage can be blocked or full. */ }
+  return null
+}
+
+// A new version is downloaded in the background and then opens by itself, once nobody would notice.
 function watchUpdates() {
-  const toast = document.querySelector('#update')
   let checking = false
   let ready
-  let deferredUntil = 0
-  const refresh = document.querySelector('#refresh')
-  refresh.onclick = () => check(true)
-  document.querySelector('#later').onclick = () => {
-    deferredUntil = Date.now() + 30 * 60_000
-    toast.hidden = true
-  }
 
   async function download(path) {
     const response = await fetch(path, {
       headers: { 'X-Artifact-Device': window.__artifactDevice },
       signal: AbortSignal.timeout(60_000), redirect: 'error',
     })
-    if ([401, 403].includes(response.status)) location.reload()
+    if ([401, 403].includes(response.status)) {
+      forget('')
+      location.reload()
+    }
     if (!response.ok) throw Error('Update unavailable')
     return response
   }
 
   const current = async () => (await download('/_pwa/build')).text()
-  async function check(refreshRequested = false) {
+  // Each version gets one try, so a page that will not move on never loops.
+  function open() {
+    try {
+      if (sessionStorage.getItem('artifact.opened') === ready) return
+      sessionStorage.setItem('artifact.opened', ready)
+    } catch { return }
+    location.reload()
+  }
+  async function check() {
     if (checking) return
     checking = true
-    refresh.disabled = true
     try {
       const build = await current()
-      if (build !== ready) toast.hidden = true
-      if (build === buildId || !/^[a-f0-9-]{36}$/.test(build)) return
-      if (refreshRequested === true && build === ready && !toast.hidden) return location.reload()
+      if (build === buildId || !/^[a-f0-9-]{36}$/.test(build)) {
+        ready = undefined
+        return
+      }
       if (build !== ready) {
         const next = await (await download('/_pwa/prefetch')).json()
         if (next.build !== build || !/^[a-f0-9]{64}$/.test(next.frame)) return
@@ -146,20 +180,19 @@ function watchUpdates() {
         }
         if (build !== await current()) return
         ready = build
-        deferredUntil = 0
       }
-      toast.hidden = Date.now() < deferredUntil
+      if (quiet()) open()
     } catch {
       // Retry incomplete downloads on the next check.
     } finally {
-      refresh.disabled = false
       checking = false
     }
   }
   setInterval(check, 60_000)
+  setInterval(() => { if (ready && quiet()) void check() }, 5000)
   window.addEventListener('online', check)
   window.addEventListener('pageshow', check)
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) check() })
+  document.addEventListener('visibilitychange', () => { if (ready || !document.hidden) check() })
   void check()
 }
 
@@ -171,6 +204,7 @@ async function handle(port, data) {
   const send = message => port.postMessage({ id, ...message })
   const controller = new AbortController()
   jobs.set(id, controller)
+  if (!stream) using.calls++
   try {
     if (type === 'device' && typeof method === 'string' && Object.hasOwn(device, method)) {
       const value = await device[method](...args)
@@ -197,59 +231,60 @@ async function handle(port, data) {
   } catch (error) {
     send({ type: 'error', message: error.message })
   } finally {
+    if (!stream) using.calls--
     jobs.delete(id)
+  }
+}
+
+function connect() {
+  const { port1, port2 } = new MessageChannel()
+  const beforeUnload = event => { if (using.dirty) event.preventDefault() }
+  window.addEventListener('beforeunload', beforeUnload)
+  const sync = () => port1.postMessage({ type: 'navigation.change', route: readRoute(location) })
+  window.addEventListener('popstate', sync)
+  window.addEventListener('hashchange', sync)
+  const go = (route, replace) => {
+    const next = routeURL(route, location.origin, location.search)
+    if (location.href === next.href) return
+    if (replace) history.replaceState(null, '', next)
+    else history.pushState(null, '', next)
+    syncAccount()
+  }
+  port1.onmessage = ({ data }) => {
+    if (data.type === 'bridge.close') {
+      for (const job of jobs.values()) job.abort()
+      link?.stop()
+      window.removeEventListener('popstate', sync)
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener('beforeunload', beforeUnload)
+      port1.close()
+    } else if (data.type === 'memory.set') {
+      try { memory(data) } catch { /* Storage can be blocked. */ }
+    } else if (data.type === 'memory.keep') {
+      snapshot(data.value ?? '')
+    } else if (data.type === 'navigation.dirty') {
+      using.dirty = data.dirty === true
+    } else if (data.type === 'navigation.sync') {
+      if (data.route !== readRoute(location)) sync()
+    } else if (data.type === 'navigation.go' && typeof data.replace === 'boolean') {
+      try { go(data.route, data.replace) } catch { sync() }
+    } else void handle(port1, data)
+  }
+  frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers(), savePdf: true, memory: memory(), kept: snapshot() }, '*', [port2])
+  // Unsaved edits hold the page where it is.
+  if (!account) {
+    followSession(port1, route => {
+      if (using.dirty) return
+      try { go(route, false) } catch { return }
+      sync()
+    })
   }
 }
 
 try {
   await mcp.ready()
-  window.addEventListener('message', function initialize(event) {
-    if (event.source !== frame.contentWindow || event.origin !== 'null' ||
-        event.data?.type !== 'bridge.ready') return
-    window.removeEventListener('message', initialize)
-    const { port1, port2 } = new MessageChannel()
-    let dirty = false
-    const beforeUnload = event => { if (dirty) event.preventDefault() }
-    window.addEventListener('beforeunload', beforeUnload)
-    const sync = () => port1.postMessage({ type: 'navigation.change', route: readRoute(location) })
-    window.addEventListener('popstate', sync)
-    window.addEventListener('hashchange', sync)
-    const go = (route, replace) => {
-      const next = routeURL(route, location.origin, location.search)
-      if (location.href === next.href) return
-      if (replace) history.replaceState(null, '', next)
-      else history.pushState(null, '', next)
-      syncAccount()
-    }
-    port1.onmessage = ({ data }) => {
-      if (data.type === 'bridge.close') {
-        for (const job of jobs.values()) job.abort()
-        link?.stop()
-        window.removeEventListener('popstate', sync)
-        window.removeEventListener('hashchange', sync)
-        window.removeEventListener('beforeunload', beforeUnload)
-        port1.close()
-      } else if (data.type === 'memory.set') {
-        try { memory(data) } catch { /* Storage can be blocked. */ }
-      } else if (data.type === 'navigation.dirty') {
-        dirty = data.dirty === true
-      } else if (data.type === 'navigation.sync') {
-        if (data.route !== readRoute(location)) sync()
-      } else if (data.type === 'navigation.go' && typeof data.replace === 'boolean') {
-        try { go(data.route, data.replace) } catch { sync() }
-      } else void handle(port1, data)
-    }
-    frame.contentWindow.postMessage({ type: 'bridge.initialize', servers: mcp.servers(), savePdf: true, memory: memory() }, '*', [port2])
-    // Unsaved edits hold the page where it is.
-    if (!account) {
-      followSession(port1, route => {
-        if (dirty) return
-        try { go(route, false) } catch { return }
-        sync()
-      })
-    }
-  })
-  frame.src = url
+  // The app has been loading since before this script ran.
+  window.__artifactReady.then(connect)
   watchUpdates()
   if (window.__deviceFeatures && notifications.permission() === 'granted') void enroll(false)
 } catch (error) {

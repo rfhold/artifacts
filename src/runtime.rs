@@ -1,17 +1,94 @@
 use crate::{bridge::Service, handoff, pwa};
 use axum::{
     Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::State,
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use object_store::path::Path;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, PoisonError},
+};
 use tokio::net::TcpListener;
+use tower_http::{
+    CompressionLevel,
+    compression::{CompressionLayer, DefaultPredicate, Predicate, predicate::NotForContentType},
+};
 use uuid::Uuid;
 
-const PRIVATE_ASSET: &str = "private, no-cache, must-revalidate";
+/// For addresses whose content never changes. Everything else is never stored.
+pub const PRIVATE_ASSET: &str = "private, max-age=31536000, immutable";
+
+/// Small pages of finished builds, and routes known to have no file. Builds never change.
+static PAGES: LazyLock<Mutex<HashMap<Path, Option<Bytes>>>> = LazyLock::new(Mutex::default);
+
+fn remembered(key: &Path) -> Option<Option<Bytes>> {
+    PAGES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+        .cloned()
+}
+
+fn remember(key: Path, page: Option<Bytes>) {
+    let mut pages = PAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    if pages.len() >= 256 {
+        pages.clear();
+    }
+    pages.insert(key, page);
+}
+
+/// Text only. Streams must reach the page line by line, and fonts are compressed already.
+pub fn compression() -> CompressionLayer<impl Predicate + Send + Sync + 'static> {
+    CompressionLayer::new()
+        .quality(CompressionLevel::Fastest)
+        .compress_when(
+            DefaultPredicate::new()
+                .and(NotForContentType::const_new("application/x-ndjson"))
+                .and(NotForContentType::const_new("font/")),
+        )
+}
+
+/// Let the page around the app hand over its files. Code split over several files loads as usual.
+fn handed_over(html: &str) -> Option<String> {
+    const SCRIPT: &str = r#"<script type="module" crossorigin src=""#;
+    const STYLE: &str = r#"<link rel="stylesheet" crossorigin href=""#;
+    if html.matches(r#"type="module""#).count() != 1 || html.contains("modulepreload") {
+        return None;
+    }
+    let (before, rest) = html.split_once(SCRIPT)?;
+    let (script, after) = rest.split_once(r#""></script>"#)?;
+    let mut page = String::new();
+    let mut styles = vec![];
+    let mut head = before.to_owned() + "\0" + after;
+    while let Some((start, rest)) = head.split_once(STYLE) {
+        let (style, end) = rest.split_once(r#"">"#)?;
+        styles.push(style.to_owned());
+        page.push_str(start);
+        head = end.to_owned();
+    }
+    page.push_str(&head);
+    if !std::iter::once(script)
+        .chain(styles.iter().map(String::as_str))
+        .all(|file| {
+            file.starts_with("./assets/")
+                && file
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"/-._".contains(&c))
+        })
+    {
+        return None;
+    }
+    let files = serde_json::json!({"script":script,"styles":styles});
+    let load = include_str!("../shells/bridge/load.js");
+    Some(page.replace(
+        '\0',
+        &format!("<script data-files='{files}'>{load}</script>"),
+    ))
+}
 
 pub async fn serve(service: Service, listener: TcpListener) -> anyhow::Result<()> {
     let app = Router::new()
@@ -35,6 +112,7 @@ pub async fn serve(service: Service, listener: TcpListener) -> anyhow::Result<()
                 response
             },
         ))
+        .layer(compression())
         .with_state(service);
     axum::serve(listener, app).await?;
     Ok(())
@@ -94,6 +172,9 @@ async fn bundle(
     }
     if headers.contains_key("service-worker") && uri.path() != "/_pwa/worker.js" {
         return Err(StatusCode::FORBIDDEN);
+    }
+    if let Some(script) = pwa::script(uri.path()) {
+        return Ok(script);
     }
     let (preview, relative) = match uri.path().strip_prefix("/builds/") {
         Some(path) => {
@@ -285,15 +366,29 @@ async fn bundle(
                 } else {
                     ""
                 };
+                let servers: Vec<String> = if public {
+                    crate::access::public_bindings(&version)
+                } else {
+                    crate::launch::bindings(&version)
+                }
+                .map_err(internal)?
+                .into_iter()
+                .map(|b| b.alias)
+                .collect();
+                let servers = serde_json::json!(servers)
+                    .to_string()
+                    .replace('<', "\\u003c");
+                let scripts = &*pwa::SCRIPTS;
+                let start = include_str!("../shells/bridge/start.js");
                 let head = look.head("/", build);
                 let background = look.background;
                 let html = format!(
                     r#"<!doctype html><html><head><meta charset="utf-8">{head}<meta name="viewport" content="width=device-width,initial-scale=1">{manifest}
                 <style>body{{background:{background};font:16px system-ui}}iframe{{position:fixed;inset:0;width:100%;height:100%;border:0}}
                 {ACCOUNT_STYLE}</style>
-                <script>window.__artifactsPwa=true;window.__installable={install};window.__deviceFeatures={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}'</script><script type="module" src="/_pwa/host.js"></script></head>
-                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>{account}
-                <div id="update" role="status" hidden>Update ready<button id="refresh">Refresh</button><button id="later">Later</button></div></body></html>"#
+                <script>window.__artifactsPwa=true;window.__installable={install};window.__deviceFeatures={enabled};window.__artifactBuild='{build}';window.__artifactDevice='{device}';window.__artifactFrame='{key}';window.__artifactServers={servers}</script>
+                <link rel="modulepreload" href="{scripts}sdk.js"><link rel="modulepreload" href="{scripts}save.js"><link rel="modulepreload" href="{scripts}follow.js"><script type="module" src="{scripts}host.js"></script></head>
+                <body><iframe title="Application" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe><script>{start}</script>{account}</body></html>"#
                 );
                 let mut response=([(header::CACHE_CONTROL,"no-store"),(header::CONTENT_SECURITY_POLICY,"frame-ancestors 'none'; base-uri 'none'; worker-src 'self'; frame-src 'self'")],axum::response::Html(html)).into_response();
                 if let Some(value) = cookie {
@@ -304,13 +399,42 @@ async fn bundle(
         }
     }
 
+    let etag = format!("\"{build}\"");
+    let unchanged = asset_key.is_some()
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|v| v.as_bytes() == etag.as_bytes());
     let mut file = if name.is_empty() { "index.html" } else { name };
     let asset = name.starts_with("assets/");
+    let mut page = Bytes::new();
     let object = loop {
+        if unchanged {
+            break None;
+        }
         let key = Path::parse(format!("{prefix}/{file}")).map_err(internal)?;
-        match runtime.blobs.get(&key).await {
-            Ok(object) => break object,
-            Err(object_store::Error::NotFound { .. }) => {
+        let found = match remembered(&key) {
+            Some(Some(bytes)) => {
+                page = bytes;
+                break None;
+            }
+            Some(None) => None,
+            None => match runtime.blobs.get(&key).await {
+                Ok(object) if file == "index.html" => {
+                    page = object.bytes().await.map_err(internal)?;
+                    remember(key, Some(page.clone()));
+                    break None;
+                }
+                Ok(object) => Some(object),
+                Err(object_store::Error::NotFound { .. }) => {
+                    remember(key, None);
+                    None
+                }
+                Err(error) => return Err(internal(error)),
+            },
+        };
+        match found {
+            Some(object) => break Some(object),
+            None => {
                 let navigation = headers
                     .get(header::ACCEPT)
                     .and_then(|value| value.to_str().ok())
@@ -320,7 +444,6 @@ async fn bundle(
                 }
                 file = "index.html";
             }
-            Err(error) => return Err(internal(error)),
         }
     };
 
@@ -336,8 +459,10 @@ async fn bundle(
         }
         let key = frame.as_deref().ok_or(StatusCode::FORBIDDEN)?;
         // Vite emits relative asset URLs; anchor them at the bundle root on SPA routes.
-        let bytes = object.bytes().await.map_err(internal)?;
-        let html = std::str::from_utf8(&bytes).map_err(internal)?;
+        let html = std::str::from_utf8(&page).map_err(internal)?;
+        // Only the promoted page answers a request for files.
+        let handed = hosted.then(|| handed_over(html)).flatten();
+        let html = handed.as_deref().unwrap_or(html);
         let root = preview.map_or_else(|| "/".to_owned(), |id| format!("/builds/{id}/"));
         let html = html.replace(
             "./assets/",
@@ -355,8 +480,9 @@ async fn bundle(
             r#"{head}<style>:where(html){{background:{background}}}</style>
             <script type="application/json" id="artifact-context">{context}</script>
             <script>window.__artifactsPwa={enabled};window.__artifactBuild='{build}'</script>
-            <script>{}</script>"#,
-            include_str!("../shells/bridge/title.js")
+            <script>{}</script><script>{}</script>"#,
+            include_str!("../shells/bridge/title.js"),
+            include_str!("../shells/bridge/activity.js")
         );
         let html = html
             .replace("<title>Svelte v0</title>", "")
@@ -367,7 +493,9 @@ async fn bundle(
             1,
         ))
     } else {
-        Body::from_stream(object.into_stream())
+        object.map_or_else(Body::empty, |object| {
+            Body::from_stream(object.into_stream())
+        })
     };
     let mut response = (
         [
@@ -380,11 +508,7 @@ async fn bundle(
         .into_response();
     // A historical build must never inherit the promoted host's browser session.
     if asset_key.is_some() {
-        let etag = format!("\"{build}\"");
-        if headers
-            .get(header::IF_NONE_MATCH)
-            .is_some_and(|v| v.as_bytes() == etag.as_bytes())
-        {
+        if unchanged {
             response = StatusCode::NOT_MODIFIED.into_response();
         }
         response
@@ -405,4 +529,35 @@ async fn bundle(
             if hosted {"'self'".to_owned()} else {crate::identity::origin()}).parse().map_err(internal)?,
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handed_over;
+
+    const SCRIPT: &str = r#"<script type="module" crossorigin src="./assets/a-1.js"></script>"#;
+    const STYLE: &str = r#"<link rel="stylesheet" crossorigin href="./assets/b_2.css">"#;
+
+    #[test]
+    fn a_page_asks_its_parent_for_one_script_and_its_styles() {
+        let page = handed_over(&format!("<head>{SCRIPT}{STYLE}</head><body></body>")).unwrap();
+        assert!(page.contains(
+            r#"data-files='{"script":"./assets/a-1.js","styles":["./assets/b_2.css"]}'"#
+        ));
+        assert!(!page.contains(SCRIPT) && !page.contains(STYLE) && !page.contains('\0'));
+        assert!(page.ends_with("</head><body></body>"));
+    }
+
+    #[test]
+    fn other_pages_load_as_they_were_built() {
+        for page in [
+            "<head></head>".to_owned(),
+            format!("{SCRIPT}{SCRIPT}"),
+            format!(r#"{SCRIPT}<link rel="modulepreload" href="./assets/c.js">"#),
+            SCRIPT.replace("./assets/a-1.js", "https://other.test/a.js"),
+            SCRIPT.replace("a-1.js", "a'1.js"),
+        ] {
+            assert!(handed_over(&page).is_none(), "{page}");
+        }
+    }
 }

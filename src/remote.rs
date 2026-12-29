@@ -7,10 +7,43 @@ use rmcp::model::{
     SKILLS_EXTENSION_ID, SubscriptionFilter,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 use tonic::{Code, Status};
 use transport::Peer;
 use uuid::Uuid;
+
+type Key = (Uuid, String, String, Option<Uuid>);
+
+/// What each connected server last said it can do, so a call does not have to ask first.
+#[derive(Clone, Default)]
+pub(crate) struct Known(Arc<Mutex<HashMap<Key, (Instant, Value)>>>);
+
+impl Known {
+    const FRESH: Duration = Duration::from_secs(300);
+
+    fn get(&self, key: &Key) -> Option<Value> {
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known
+            .get(key)
+            .filter(|(at, _)| at.elapsed() < Self::FRESH)
+            .map(|(_, info)| info.clone())
+    }
+
+    fn put(&self, key: Key, info: &Value) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known.retain(|_, (at, _)| at.elapsed() < Self::FRESH);
+        known.insert(key, (Instant::now(), info.clone()));
+    }
+
+    fn forget(&self, key: &Key) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known.remove(key);
+    }
+}
 
 fn identity() -> Implementation {
     Implementation::new("artifacts", env!("CARGO_PKG_VERSION"))
@@ -150,6 +183,19 @@ impl Peer {
         self.initialized().await?;
         Ok(info)
     }
+
+    // A legacy server needs its own session each time, so only modern answers are kept.
+    async fn negotiate(&mut self, known: &Known) -> Result<Value, Status> {
+        let key = self.grant.key();
+        if let Some(info) = known.get(&key) {
+            return Ok(info);
+        }
+        let info = timed(15, self.discover(json!({}))).await?;
+        if self.modern() {
+            known.put(key, &info);
+        }
+        Ok(info)
+    }
 }
 
 pub async fn call(
@@ -181,11 +227,14 @@ pub async fn call(
     if method == "server/discover" {
         return timed(15, peer.discover(params)).await;
     }
-    let info = timed(15, peer.discover(json!({}))).await?;
+    let info = peer.negotiate(&oauth.known).await?;
     check_extension(method, &info)?;
     lease.check().await?;
     let uri = params["uri"].as_str().map(str::to_owned);
-    let result = timed(120, peer.unary(method, params)).await?;
+    // The server may have been replaced, so ask again before the next request. This one is not repeated.
+    let result = timed(120, peer.unary(method, params))
+        .await
+        .inspect_err(|_| oauth.known.forget(&peer.grant.key()))?;
     if let Some(uri) = uri {
         check_skill_result(method, &uri, &result)?;
     }
@@ -246,7 +295,7 @@ pub async fn stream(
         _ => return Err(Status::unimplemented("Unknown MCP stream")),
     };
     let mut peer = Peer::new(oauth, id).await?;
-    let info = timed(15, peer.discover(json!({}))).await?;
+    let info = peer.negotiate(&oauth.known).await?;
     lease.check().await?;
     let id = Uuid::new_v4().to_string();
     let mut cancellation = None;
@@ -259,7 +308,9 @@ pub async fn stream(
         frames
     } else {
         cancellation = Some(peer.cancellation(&id)?);
-        timed(20, peer.start(method, params, &id)).await?
+        timed(20, peer.start(method, params, &id))
+            .await
+            .inspect_err(|_| oauth.known.forget(&peer.grant.key()))?
     };
     Ok(Box::pin(async_stream::try_stream! {
         if let Some(params)=acknowledged {
@@ -342,6 +393,19 @@ mod tests {
         let status = result(error, "r", false).unwrap_err();
         assert_eq!(status.code(), Code::InvalidArgument);
         assert!(!status.message().contains("sensitive"));
+    }
+
+    #[test]
+    fn what_a_server_can_do_is_kept_per_authorization() {
+        let known = Known::default();
+        let key = |actor: &str, grant| (Uuid::nil(), actor.into(), "https://a/mcp".into(), grant);
+        let (mine, info) = (key("alice", Some(Uuid::nil())), json!({"capabilities":{}}));
+        known.put(mine.clone(), &info);
+        assert_eq!(known.get(&mine), Some(info));
+        assert_eq!(known.get(&key("bob", Some(Uuid::nil()))), None);
+        assert_eq!(known.get(&key("alice", Some(Uuid::new_v4()))), None);
+        known.forget(&mine);
+        assert_eq!(known.get(&mine), None);
     }
 
     #[test]

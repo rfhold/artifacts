@@ -7,6 +7,7 @@ let sequence = 0
 let onRoute
 const pending = new Map()
 let memory = {}
+let snapshot = null
 let linked = null
 const followers = new Set()
 
@@ -24,6 +25,19 @@ export async function recall(key) {
 export function remember(key, value) {
   memory[key] = String(value)
   ready().then(() => port?.postMessage({ type: 'memory.set', key, value: memory[key] })).catch(() => {})
+}
+
+// The last data the app showed, so the next open starts with it instead of an empty page.
+// It belongs to this build and this browser's session. Show it as old until live data arrives.
+export async function kept() {
+  await ready()
+  try { return JSON.parse(snapshot) ?? undefined } catch { return undefined }
+}
+export function keep(value) {
+  const text = JSON.stringify(value)
+  if (text === snapshot) return
+  snapshot = text
+  ready().then(() => port?.postMessage({ type: 'memory.keep', value: text })).catch(() => {})
 }
 
 export function connectNavigation(route, change) {
@@ -161,7 +175,9 @@ function close() {
 function ready() {
   if (closed) return Promise.reject(closed)
   if (broker()) {
-    return connecting ??= json('session').then(({ servers }) => {
+    // The page names its servers. Older pages ask.
+    const named = window.__artifactServers
+    return connecting ??= (named ? Promise.resolve({ servers: named }) : json('session')).then(({ servers }) => {
       aliases = servers
       if (window.__installable !== false && navigator.serviceWorker) registerWorker().catch(() => {})
     })
@@ -184,6 +200,7 @@ function ready() {
       aliases = event.data.servers
       canSavePdf = event.data.savePdf === true
       memory = event.data.memory ?? {}
+      snapshot = event.data.kept ?? null
       port = event.ports[0]
       port.onmessage = receive
       port.onmessageerror = close

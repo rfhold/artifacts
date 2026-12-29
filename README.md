@@ -495,6 +495,14 @@ Docs keeps unsaved drafts in memory across file navigation.
 A launch URL such as `/launch/{id}/guides/authoring.md?version=2`
 opens the file in that version of the app. The store still serves current content.
 
+### Show the last data first
+
+Call `keep(value)` from `shell:bridge` after each load with plain JSON data of
+up to about 1 MB. The next open gets it from `await kept()` before any request
+finishes, or `undefined`. The host page stores it in this browser for the same
+build and browser session. Mark it as old until live data arrives, and never
+act on it.
+
 ### Agent sessions
 
 A person can link one of their agent sessions to an artifact they can edit.
@@ -700,7 +708,9 @@ reminders are on by default for signed-in people. The browser's own permission
 prompt is the only question they see.
 While open, the shell checks for promotions
 every minute and on resume or reconnect. It downloads the new build into
-the browser cache before offering **Refresh** or **Later** (30 minutes).
+the browser cache, then opens it by itself at the same route once the page is
+hidden or unused for 30 seconds. It waits while text is typed in, a call is
+running or `navigation.setDirty(true)` holds the page.
 Browsers can suspend background tabs. Reloading requires a connection.
 Grant **Stream events** for notification rules.
 Use the same assigned origin for browsing, installation and notifications.

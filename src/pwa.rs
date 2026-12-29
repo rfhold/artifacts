@@ -123,29 +123,51 @@ pub fn validate(version: &Value) -> Result<(), Status> {
     Ok(())
 }
 
+const HOST: [(&str, &str); 4] = [
+    ("host.js", include_str!("../shells/bridge/host.mjs")),
+    ("sdk.js", include_str!("../shells/bridge/index.mjs")),
+    ("save.js", include_str!("../shells/bridge/save.mjs")),
+    ("follow.js", include_str!("../shells/bridge/follow.mjs")),
+];
+
+/// Where the host page's scripts live. The address changes with their content, so browsers can keep them.
+pub static SCRIPTS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (name, source) in HOST {
+        hash.update(name);
+        hash.update(source);
+    }
+    format!("/_pwa/{:x}/", hash.finalize())
+});
+
+pub fn script(path: &str) -> Option<Response> {
+    let name = path.strip_prefix(SCRIPTS.as_str())?;
+    let (_, source) = HOST.iter().find(|(n, _)| *n == name)?;
+    Some(
+        (
+            [
+                (header::CONTENT_TYPE, "text/javascript"),
+                (header::CACHE_CONTROL, crate::runtime::PRIVATE_ASSET),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            *source,
+        )
+            .into_response(),
+    )
+}
+
 pub fn asset(
     path: &str,
     p: &Value,
     look: &crate::appearance::Appearance,
     build: Uuid,
 ) -> Option<Response> {
+    let host = path
+        .strip_prefix("/_pwa/")
+        .and_then(|name| HOST.iter().find(|(n, _)| *n == name));
     let (mime, body): (&str, Body) = match path {
-        "/_pwa/host.js" => (
-            "text/javascript",
-            include_str!("../shells/bridge/host.mjs").into(),
-        ),
-        "/_pwa/follow.js" => (
-            "text/javascript",
-            include_str!("../shells/bridge/follow.mjs").into(),
-        ),
-        "/_pwa/save.js" => (
-            "text/javascript",
-            include_str!("../shells/bridge/save.mjs").into(),
-        ),
-        "/_pwa/sdk.js" => (
-            "text/javascript",
-            include_str!("../shells/bridge/index.mjs").into(),
-        ),
+        _ if let Some((_, source)) = host => ("text/javascript", (*source).into()),
         "/_pwa/build" => ("text/plain", build.to_string().into()),
         _ if p["enabled"] != true
             && (path.starts_with("/_pwa/") || path == "/manifest.webmanifest") =>
@@ -212,6 +234,24 @@ pub(crate) async fn launch(
     origin_id: Uuid,
     actor: &str,
 ) -> Result<Uuid, Status> {
+    // Every call from an open page comes through here, so write only when the launch needs more time.
+    let current: Option<Uuid> = sqlx::query_scalar(
+        "SELECT l.id FROM launches l JOIN installations i ON i.id=l.installation_id
+         JOIN promotions p ON p.artifact_id=i.artifact_id
+         WHERE l.installation_id=$3 AND l.build_id=$1 AND l.origin_id=$2 AND l.actor=$4
+           AND l.expires_at>now()+interval '7 hours' AND p.active=$1
+           AND i.actor=$4 AND i.paired AND i.expires_at>now()",
+    )
+    .bind(build)
+    .bind(origin_id)
+    .bind(installation)
+    .bind(actor)
+    .fetch_optional(db)
+    .await
+    .map_err(internal)?;
+    if let Some(id) = current {
+        return Ok(id);
+    }
     sqlx::query_scalar("INSERT INTO launches(owner_id,build_id,origin_id,installation_id,actor)
         SELECT $1,$2,$3,i.id,i.actor FROM installations i JOIN promotions p ON p.artifact_id=i.artifact_id
         WHERE p.active=$2 AND i.id=$4 AND i.actor=$5 AND i.paired AND i.expires_at>now()
@@ -380,4 +420,23 @@ async fn dispatch(
         Ok(Json(value).into_response())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_scripts_are_kept_under_their_own_version_only() {
+        for (name, _) in HOST {
+            let response = script(&format!("{}{name}", *SCRIPTS)).unwrap();
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                crate::runtime::PRIVATE_ASSET
+            );
+            assert!(script(&format!("/_pwa/{name}")).is_none());
+            assert!(script(&format!("/_pwa/{}/{name}", "0".repeat(64))).is_none());
+        }
+        assert!(script(&format!("{}../secret", *SCRIPTS)).is_none());
+    }
 }

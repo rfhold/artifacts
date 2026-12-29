@@ -466,8 +466,18 @@ async fn main() -> anyhow::Result<()> {
             "/oauth/client-metadata.json",
             axum::routing::get(|| async { axum::Json(oauth::client_metadata()) }),
         )
-        .nest_service("/shells", ServeDir::new("shells"))
-        .fallback_service(ServeDir::new("dist").fallback(ServeFile::new("dist/index.html")))
+        // Only plain files are compressed here, never sign-in answers.
+        .nest_service(
+            "/shells",
+            axum::Router::new()
+                .fallback_service(ServeDir::new("shells"))
+                .layer(runtime::compression()),
+        )
+        .fallback_service(
+            axum::Router::new()
+                .fallback_service(ServeDir::new("dist").fallback(ServeFile::new("dist/index.html")))
+                .layer(runtime::compression()),
+        )
         .layer(axum::middleware::map_response(
             |mut response: axum::response::Response| async move {
                 response.headers_mut().append(

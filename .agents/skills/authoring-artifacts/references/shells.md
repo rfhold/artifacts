@@ -67,6 +67,10 @@ Import `savePdf` from `shell:bridge`. In the Save button handler, call `await sa
 
 Artifacts have no storage of their own. For a small preference such as the last view, call `remember('view', name)` and `await recall('view')` from `shell:bridge`. The host keeps up to 32 short strings per app in this browser.
 
+To open with content instead of an empty page, call `keep(value)` from `shell:bridge` after each load and start from `await kept()`. It holds up to about 1 MB of plain JSON for the same build and browser session, and gives `undefined` otherwise. Mark kept data as old until live data arrives. Never let a control act on it.
+
+A promoted version opens by itself in pages that are hidden or unused for 30 seconds. Call `navigation.setDirty(true)` while anything would be lost by a reload.
+
 ## Configure the root and its imports
 
 `import { config } from 'shell:config'` exposes the root version's public JSON object, even inside a dependency. Keep secrets out of source and config. Use config for defaults such as `title`, `storeId` and `editable`. A config update replaces the whole object. Omit it to retain current settings.

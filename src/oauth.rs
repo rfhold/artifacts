@@ -32,6 +32,7 @@ pub struct Service {
     key: Arc<LessSafeKey>,
     http: reqwest::Client,
     pub(crate) mcp_http: reqwest::Client,
+    pub(crate) known: crate::remote::Known,
     callback: String,
 }
 
@@ -163,6 +164,7 @@ impl Service {
                 .connect_timeout(Duration::from_secs(10))
                 .build()?,
             key: Arc::new(LessSafeKey::new(key)),
+            known: Default::default(),
             http,
             callback,
         })
@@ -211,6 +213,35 @@ impl Service {
             )
             .map_err(|_| invalid())?;
         serde_json::from_slice(plaintext).map_err(|_| invalid())
+    }
+
+    async fn authorized(
+        &self,
+        id: Uuid,
+        actor: &str,
+    ) -> Result<(Remote, Option<(Secrets, Uuid)>), Status> {
+        let (body, secrets, grant_id): (serde_json::Value, Option<Vec<u8>>, Option<Uuid>) =
+            sqlx::query_as(
+                "SELECT d.body,o.secrets,o.grant_id FROM documents d
+                 LEFT JOIN connection_oauth o ON o.owner_id=d.owner_id AND o.connection_id=d.id
+                   AND o.actor=$3 AND o.status='authorized'
+                 WHERE d.owner_id=$1 AND d.kind='connection' AND d.id=$2
+                   AND can_access(d.principal,d.acl,$3,'view')",
+            )
+            .bind(OWNER)
+            .bind(id)
+            .bind(actor)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(internal)?
+            .ok_or_else(missing)?;
+        Ok((
+            serde_json::from_value(body).map_err(internal)?,
+            secrets
+                .zip(grant_id)
+                .map(|(b, grant_id)| self.open(id, actor, b).map(|s| (s, grant_id)))
+                .transpose()?,
+        ))
     }
 
     // Serialize callbacks and refresh-token rotation with configuration edits.
@@ -598,6 +629,16 @@ pub(crate) struct GrantLease {
 }
 
 impl GrantLease {
+    // Changes with the person, the address and every new authorization.
+    pub(crate) fn key(&self) -> (Uuid, String, String, Option<Uuid>) {
+        (
+            self.id,
+            self.actor.clone(),
+            self.endpoint.clone(),
+            self.grant_id,
+        )
+    }
+
     // Streams can outlive the request's task-local actor.
     pub(crate) async fn check(&self) -> Result<(), Status> {
         let allowed: bool = sqlx::query_scalar(
@@ -634,7 +675,17 @@ impl Service {
     ) -> Result<(url::Url, Option<String>, GrantLease), Status> {
         let actor = self.actor().await?;
         let id = uuid(id)?;
-        let (mut tx, remote, secrets) = self.lock(id, &actor, Some("authorized"), None).await?;
+        // Only a token refresh needs the row locks, which would make parallel calls wait in line.
+        let (mut remote, mut secrets) = self.authorized(id, &actor).await?;
+        let stale = secrets
+            .as_ref()
+            .and_then(|(s, _)| s.grant.as_ref())
+            .is_some_and(Grant::expired);
+        let mut refresh = None;
+        if stale {
+            let (tx, body, locked) = self.lock(id, &actor, Some("authorized"), None).await?;
+            (remote, secrets, refresh) = (body, locked, Some(tx));
+        }
         self.check_pin(id, &remote, secrets.as_ref().map(|(s, _)| &s.client))?;
         if crate::endpoints::GUEST.try_with(|_| ()).is_ok()
             && provider::url(&remote.endpoint)?
@@ -650,7 +701,7 @@ impl Service {
             let auth = || Status::unauthenticated("Authorize this server first");
             let (mut secrets, grant_id) = secrets.ok_or_else(auth)?;
             let grant = secrets.grant.as_ref().ok_or_else(auth)?;
-            if grant.expired() {
+            if let Some(tx) = refresh.as_mut().filter(|_| grant.expired()) {
                 let refreshed = secrets
                     .client
                     .exchange(&self.http, None, grant.refresh.as_deref(), &grant.scopes)
@@ -673,14 +724,16 @@ impl Service {
                 .bind(&actor)
                 .bind(secrets.grant.is_none())
                 .bind(grant_id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await
                 .map_err(internal)?;
                 if updated.rows_affected() != 1 {
                     return Err(auth());
                 }
                 if secrets.grant.is_none() {
-                    tx.commit().await.map_err(internal)?;
+                    if let Some(tx) = refresh {
+                        tx.commit().await.map_err(internal)?;
+                    }
                     return Err(Status::unauthenticated("Grant expired. Authorize again."));
                 }
             }
@@ -692,7 +745,9 @@ impl Service {
                 "Unknown connection authentication",
             ));
         };
-        tx.commit().await.map_err(internal)?;
+        if let Some(tx) = refresh {
+            tx.commit().await.map_err(internal)?;
+        }
         Ok((
             provider::url(&remote.endpoint)?,
             token,
@@ -721,6 +776,7 @@ mod tests {
             )),
             http: reqwest::Client::new(),
             mcp_http: reqwest::Client::new(),
+            known: Default::default(),
             callback: "https://example.org/oauth/callback".into(),
         }
     }

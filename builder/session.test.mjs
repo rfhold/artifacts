@@ -75,3 +75,21 @@ test('an app hears about its session and sends through the host', async t => {
   assert.deepEqual(await reply, { linked: true })
   stop()
 })
+
+test('an app starts from the data it kept and hands back what changed', async t => {
+  const frame = new EventTarget(), origin = 'https://app.test'
+  const { port1: host, port2: child } = new MessageChannel()
+  globalThis.window = Object.assign(frame, { parent: { postMessage() {} } })
+  globalThis.document = { referrer: `${origin}/` }
+  t.after(() => { host.close(); child.close(); delete globalThis.window; delete globalThis.document })
+  const { kept, keep } = await import('../shells/bridge/index.mjs?kept')
+  const saved = []
+  host.on('message', data => data.type === 'memory.keep' && saved.push(data.value))
+  const first = kept()
+  frame.dispatchEvent(Object.assign(new Event('message'), { source: frame.parent, origin, ports: [child], data: { type: 'bridge.initialize', servers: [], kept: '{"rows":[1]}' } }))
+  assert.deepEqual(await first, { rows: [1] })
+  keep({ rows: [1] })
+  keep({ rows: [1, 2] })
+  await until(() => saved.length === 1)
+  assert.deepEqual([saved, await kept()], [['{"rows":[1,2]}'], { rows: [1, 2] }])
+})
