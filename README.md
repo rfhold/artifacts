@@ -823,14 +823,14 @@ Pushes to `main` and incoming runs use [Tekton](.tekton/artifacts.yaml)
 to build amd64 and arm64 images for the web server, isolated builder and
 CloudNativePG 18 with Barman and the legacy PGMQ extension. The pipeline publishes indexes and reports
 their full digest references as compact JSON in `published-images` under `image`, `workerImage` and `postgresImage`.
-After cutover, Homelab handles Pulumi for `artifacts/prod` from successful pushes to the current `main` revision.
-Incoming runs only publish images. Keep `infra/pulumi` for rollback verification.
+Homelab handles Pulumi for `artifacts/prod` after successful pushes to the current `main` revision.
+Incoming runs only publish images.
 There is no preview stack or test stage. Run checks locally before pushing.
 See [database recovery and JetStream operations](infra/rollout.md).
 Run `bash infra/check-restore.sh` to test a
 base backup and point-in-time recovery against disposable local Garage storage.
 
-The [Pulumi program](infra/pulumi/index.ts) uses the Pantheon `ingress/default-gateway`.
+The [Homelab Pulumi program](https://git.holdenitdown.net/rfhold/homelab/src/branch/main/programs/artifacts) uses the Pantheon `ingress/default-gateway`.
 Point both DNS names at that gateway and attach certificates covering:
 
 - `artifacts.holdenitdown.net`: configuration, gRPC-Web, `/mcp` and OAuth callback.

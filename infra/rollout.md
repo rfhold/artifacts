@@ -1,7 +1,7 @@
 # Artifacts production operations
 
 Pushes to `main` publish the web, builder and database images together.
-After cutover, Homelab verifies `published-images` and deploys the `prod` stack to the Pantheon `artifacts` namespace.
+Homelab verifies `published-images` and deploys the `prod` stack to the Pantheon `artifacts` namespace.
 Check deployment status separately from publication.
 
 ## PostgreSQL recovery
